@@ -257,3 +257,43 @@ impl Engine {
         pm_render::encode_png(&r.render(&camera, &opts, width.clamp(16, 4096), height.clamp(16, 4096)))
     }
 }
+
+/// CONTRACT (T20): sketch and param editing. Every method rewrites the source through pm-lang and
+/// rebuilds, like `set_param`.
+impl Engine {
+    pub fn sketches(&self) -> Vec<pm_core::SketchDoc> {
+        pm_lang::sketches(self.source())
+    }
+    pub fn update_sketch(&mut self, doc: &pm_core::SketchDoc) -> anyhow::Result<()> {
+        let src = pm_lang::write_sketch(self.source(), doc).map_err(anyhow::Error::msg)?;
+        self.set_source(src);
+        Ok(())
+    }
+    pub fn add_param(&mut self, name: &str, value: &Value, kind: &pm_core::ParamKind, doc: &str) -> anyhow::Result<()> {
+        let src = pm_lang::add_param(self.source(), name, value, kind, doc).map_err(anyhow::Error::msg)?;
+        self.set_source(src);
+        Ok(())
+    }
+    pub fn rename_param(&mut self, old: &str, new: &str) -> anyhow::Result<()> {
+        let src = pm_lang::rename_param(self.source(), old, new).map_err(anyhow::Error::msg)?;
+        self.set_source(src);
+        Ok(())
+    }
+    pub fn remove_param(&mut self, name: &str) -> anyhow::Result<()> {
+        let src = pm_lang::remove_param(self.source(), name).map_err(anyhow::Error::msg)?;
+        self.set_source(src);
+        Ok(())
+    }
+    /// Append source text (a new `let`, `part` or `assembly` written by a design tool) and rebuild.
+    pub fn append_code(&mut self, code: &str) {
+        let mut src = self.source().to_string();
+        if !src.ends_with('\n') {
+            src.push('\n');
+        }
+        src.push_str(code);
+        if !src.ends_with('\n') {
+            src.push('\n');
+        }
+        self.set_source(src);
+    }
+}

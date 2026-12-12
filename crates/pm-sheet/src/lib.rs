@@ -24,6 +24,20 @@ pub struct SheetMeta {
     /// The drawn geometry is a mesh (SDF backend): snap mesh noise in dimension text. When false
     /// (exact B-rep) every dimension prints its true value.
     pub approx: bool,
+    /// Parts list for assembly drawings (CONTRACT T20: the engine fills it, the sheet draws it as
+    /// a table above the title block when it has more than one row). Empty = no table.
+    pub bom: Vec<BomRow>,
+}
+
+/// One parts-list line: identical instances are grouped.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BomRow {
+    pub item: usize,
+    pub name: String,
+    pub qty: usize,
+    /// e.g. "metal", and the overall size "80 x 50 x 6".
+    pub material: String,
+    pub size: String,
 }
 
 /// A laid-out, annotated sheet (opaque; render it with `to_svg` / `to_pdf`).

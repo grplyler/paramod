@@ -9,6 +9,7 @@ pub mod param;
 pub mod scene;
 pub mod shape;
 pub mod sketch;
+pub mod sketch_doc;
 
 pub use diag::{Diagnostic, Severity, Span};
 pub use draft::{DimMode, DraftStyle, DrawingSpec, SectionAxis, SheetSize, ViewGeom, ViewKind, ViewSpec};
@@ -17,3 +18,4 @@ pub use param::{Param, ParamKind, Value};
 pub use scene::{Material, Part, Scene, Unit};
 pub use shape::{Path2, Profile, Seg2, Shape};
 pub use sketch::{Constraint, Entity, Sketch, Solution};
+pub use sketch_doc::{SkConstraint, SkConstraintKind, SkEntity, SkEntityKind, SkPoint, SketchDoc, SketchPlane, SketchSolved};

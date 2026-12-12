@@ -125,7 +125,7 @@ fn errors_not_panics() {
 }
 
 fn part(name: &str, shape: Shape) -> Part {
-    Part { name: name.into(), shape, color: [0.8, 0.2, 0.1, 1.0], material: Material::Metal }
+    Part { path: vec![], def: name.into(), name: name.into(), shape, color: [0.8, 0.2, 0.1, 1.0], material: Material::Metal }
 }
 
 fn assert_step(s: &str) {

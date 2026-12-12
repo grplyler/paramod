@@ -1,4 +1,6 @@
 # PLAN: paramod, an AI-native parametric CAD app (Rust, gpui, wgpu)
+
+Round 2 goal: human-editable sketches with Fusion-style sketch and design tools, a parameters manager, and assemblies of placed components. Simple and fully parametric.
 state: .hyper/ (limits + rigor live in .hyper/config)
 
 Goal: desktop app with side panel, 3D view, bottom drawer and chat; models are written in the Pmod
@@ -30,143 +32,83 @@ rendering, STEP export, MCP, and architectural/mechanical drawing sheets like ~/
   API is new: read `~/.cargo/registry/src/index.crates.io-*/gpui-0.3.0/` and the examples in a
   clone of https://github.com/zed-industries/gpui (`crates/gpui/examples`) before writing UI code.
   `gpui-component` is not compatible (it targets a different gpui package): build widgets in-crate.
+- Round 2 contracts (T20, in code): `pm_core::sketch_doc` (`SketchDoc`), `Part::path`/`def`
+  (an assembly instance is a `Part` whose shape is `Transform(placement, definition)`),
+  `pm_lang::{eval_at, sketches, write_sketch, solve_doc, add_param, rename_param, remove_param}`,
+  `Engine::{sketches, update_sketch, add_param, rename_param, remove_param, append_code}`,
+  `pm_sheet::BomRow` + `SheetMeta::bom`, `pm-app/src/sketch/mod.rs` (`SketchEditor`, `SketchEvent`).
+  Specs: `docs/lang.md` "v1 additions" (reads: lang) and `docs/sketch-ui.md` (reads: sketch-ui).
+- Git: the repo is now a git repo with no remote. Commit your thread's files when your check passes
+  (`git add` only your owned paths; never `git add -A`); do not push.
 
 ## Threads
-archived: T0 · done · contracts (workspace, pm-core, stubs, docs) written by lead
+archived: T0 T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11 T12 T13 T14 T15 T16 T17 T18 T19 T20 · done · .hyper/archive/plan-core.md (T20 = round 2 contracts, by lead)
 
-## Phase 1 Kernel
+## Phase 4 Language and engine
 gate: cargo test --workspace --exclude pm-app
 
-### T1 lang · p:9 · m:sonnet · reads: lang · owns: crates/pm-lang/**, docs/lang.md, examples/bracket.pmod · deps: — · status: done
-- [x] Lexer + parser with spans for all of docs/lang.md; errors recover per top-level item
-- [x] Evaluator → `Scene`: params (with `value_span`), lets, fns, blocks, comprehensions, pipes, unit suffixes, all builtins (solids, profiles, transforms, patterns, soft ops, color/material)
-- [x] `sketch {}` → `pm_core::Sketch` → `pm_solve::solve` → `Profile::Path` (works with the stub solver too; warn on dof > 0)
-- [x] `drawing {}` → `DrawingSpec`; `set_param` rewrites the literal in place; diagnostics carry line/col
-- [x] Write examples/bracket.pmod (the spec's example); keep docs/lang.md true to what you built
-- [x] check: cargo test -p pm-lang
+### T21 lang-sketch · p:9 · m:sonnet · reads: lang, sketch-ui · owns: crates/pm-lang/** · deps: — · status: todo
+- [ ] `sketch on <plane> offset <expr> { }`, `construction` entities, `extrude(.., sym)`; a placed sketch extrudes/revolves from its plane (docs/lang.md "v1 additions")
+- [ ] `sketches(source)`: every `let x = sketch {}` as a `SketchDoc` with names, guesses, constraint `expr` source + evaluated `value`, and `solved` (points, radii, dof, converged, closed, message)
+- [ ] `write_sketch`: print a doc back in place (stable formatting, guesses written to 3 decimals, expressions kept verbatim) or append a new `let`; round trip `sketches` → `write_sketch` → `sketches` is identical
+- [ ] `solve_doc` (in-memory solve from guesses + values, well under 5 ms for 50 entities), `add_param`, `rename_param`, `remove_param`
+- [ ] Fold the sketch parts of "v1 additions" into the main sections of docs/lang.md
+- [ ] check: cargo test -p pm-lang
 
-### T2 sdf · p:8 · m:opus · owns: crates/pm-sdf/** · deps: — · status: done
-- [x] `distance` and `bounds` for every `Shape`/`Profile` variant (exact 2D profile distance incl. arcs; twist/taper extrude; fillet = inset then round; shell; blend)
-- [x] `mesh`: adaptive octree + dual contouring with QEF so flat faces stay flat and edges stay sharp; watertight, CCW; bounded depth and time
-- [x] Split vertices on creases for hard shading; fill `Mesh::edges` (creases > crease_deg, chained cleanly)
-- [x] Tests: volume of box/sphere/cylinder/diff within 1%; no degenerate triangles; a 100 mm bracket meshes in well under 1 s in dev profile
-- [x] check: cargo test -p pm-sdf
+### T22 lang-assembly · p:8 · m:sonnet · reads: lang · owns: crates/pm-lang/** · deps: T21 · status: todo
+- [ ] `comp`, `asm`, top-level `assembly`, transforms and patterns on components (instances, shared definition), instance naming, `Part::path`/`def`
+- [ ] `import "file" as name` with param overrides via `eval_at` (cycle and missing-file errors as diagnostics), `bbox`, `on`
+- [ ] A `drawing` named after an assembly or component resolves (record what the engine needs in `DrawingSpec.name`; no pm-core change)
+- [ ] Tests: 4 legs share one definition; nested asm paths; import override; `on` stacks exactly; changing one param moves every dependent instance
+- [ ] Fold "Components and assemblies" into the main sections of docs/lang.md
+- [ ] check: cargo test -p pm-lang
 
-### T3 brep · p:8 · m:opus · owns: crates/pm-brep/** · deps: — · status: done
-- [x] `build` with the `truck-*` crates: primitives, extrude/revolve of any `Profile` (lines + arcs, holes from 2D booleans), transforms, booleans via truck-shapeops; errors (catch_unwind + iteration caps), never hangs or panics
-- [x] `tessellate`: mesh with hard normals + B-rep edges sampled into `Mesh::edges`
-- [x] `write_step`: exact solids via truck-stepio; faceted B-rep for parts with no `Brep`; names, colours, unit
-- [x] Tests: box-minus-cylinder builds, tessellates closed, and its STEP has valid header + entities; an SDF-only shape exports faceted
-- [x] check: cargo test -p pm-brep
+### T23 engine-assembly · p:8 · m:sonnet · reads: engine, lang · owns: crates/pm-engine/**, crates/pm-cli/** · deps: — · status: todo
+- [ ] Mesh cache keyed by the definition (peel a part's outer `Transform`, hash the inner shape): build B-rep/SDF once per definition, transform the mesh per instance, reuse across rebuilds so a param change only rebuilds definitions that changed
+- [ ] Use `pm_lang::eval_at` with the file's directory; `Summary` parts carry `path`, `def`; add `Engine::tree()` (assembly tree with instance indices) for the UI
+- [ ] Exports: STEP names instances by path; drawings named after an assembly show all its instances and fill `SheetMeta::bom` (grouped by def + inner shape); named after a component show one definition
+- [ ] Agent tools: `describe_model` shows the tree; add `list_sketches` (docs as JSON) and keep docs/engine.md in step
+- [ ] Tests with hand-built scenes (do not wait for T22): 100 instances of one definition mesh once; a param change that leaves a definition untouched reuses its mesh
+- [ ] check: cargo test -p pm-engine
 
-### T4 solve · p:5 · m:sonnet · owns: crates/pm-solve/** · deps: — · status: done
-- [x] Residuals + analytic Jacobian for every `Constraint`; Levenberg-Marquardt with damping toward the initial guesses; index validation
-- [x] `dof` from Jacobian rank; `Conflict` on inconsistent sets; iteration cap
-- [x] Tests: rectangle, triangle with angle, tangent line-arc, under- and over-constrained cases
-- [x] check: cargo test -p pm-solve
+## Phase 5 App
+gate: cargo build --workspace && cargo test -p pm-app
 
-### T5 render · p:7 · m:sonnet · owns: crates/pm-render/** · deps: — · status: done
-- [x] `Renderer` on wgpu 31 (own headless device, software fallback): offscreen MSAA target, RGBA readback, `encode_png`
-- [x] Shading: three-light studio rig + hemisphere ambient, per-material response (metal, plastic, matte, glass, wood), soft shadow map onto a ground plane, SSAO, tone mapping; dark/light/transparent backdrops
-- [x] Crisp feature edges from `Mesh::edges` (screen-space width, depth-biased), fading ground grid, selection/hover highlight, id buffer for `pick`
-- [x] `Camera`: view/projection math (persp + ortho), finish `preset`, `pan`, `fit`
-- [x] Render a hand-built multi-part scene to out/T5-*.png in both backdrops and look at them
-- [x] check: cargo test -p pm-render
+### T24 sketch-canvas · p:8 · m:opus · reads: sketch-ui · owns: crates/pm-app/src/sketch/** · deps: T21 · status: todo
+- [ ] `SketchEditor` per docs/sketch-ui.md, keeping the public interface in `sketch/mod.rs`: painted canvas (grid, axes, entities, points, colours by solve state), pan/zoom/fit
+- [ ] Tools: Select (click, shift, box, drag with live `solve_doc`, delete), Line, Rectangle, Circle, Arc, Point, Construction toggle; snapping and inference with glyphs; generated names
+- [ ] Emit `SketchEvent::Changed` on every committed edit and `Finished`; sketch toolbar with shortcut keys and the status line
+- [ ] Unit tests for hit testing, snapping and each tool's doc edits (pure functions, no window)
+- [ ] check: cargo test -p pm-app sketch
 
-### T6 draft · p:6 · m:sonnet · owns: crates/pm-draft/** · deps: — · status: done
-- [x] View frames for front/back/left/right/top/bottom/iso (third angle); project feature edges + silhouette edges
-- [x] Hidden-line removal against the triangles (BVH or grid accelerated; split segments at crossings; classify visible/hidden); merge collinear pieces
-- [x] Sections: cut meshes by the plane, stitch `cut_loops`, show what is behind the cut
-- [x] Detect face-on circles/arcs from edge chains → `circles`; fill min/max
-- [x] Tests on hand-built meshes (box with a hole): segment counts, hidden edges of the hole, section loops
-- [x] check: cargo test -p pm-draft
+### T25 sketch-constraints · p:7 · m:sonnet · reads: sketch-ui · owns: crates/pm-app/src/sketch/** · deps: T24 · status: todo
+- [ ] Constraint tools (Coincident, Horizontal, Vertical, Parallel, Perpendicular, Tangent, Equal, Midpoint, Fix) enabled by selection; constraint glyphs, selectable and deletable
+- [ ] Dimension tool: length, distance, radius, angle; dimension graphics with witness lines and text placed clear of geometry; inline expression field with param-name completion; double-click to edit; bad expressions rejected with the engine's message
+- [ ] Unit tests: each constraint/dimension edit on a doc; selection-to-constraint applicability
+- [ ] check: cargo test -p pm-app sketch
 
-### T7 sheet · p:6 · m:sonnet · owns: crates/pm-sheet/** · deps: — · status: done
-- [x] Study ~/code/backdrop/drawings/pdfdraw.py and page 1-2 of backdrop_drawings.pdf: that is the quality bar (border, title block, view captions with scale, collision-aware dimension text, lint)
-- [x] `layout`: arrange views (third-angle alignment for ortho views), choose a standard scale, line weights (visible heavy, hidden dashed thin, hatch, centre marks)
-- [x] Auto dimensions: overall + step chains per view from `ViewGeom` extents/vertices, hole diameters from `circles`; text placed where it touches nothing, else reported in `Sheet::lint`
-- [x] Styles: mechanical (arrows, mm, ⌀) and architectural (ticks, feet-inches fractions, elevation/plan captions); notes block; sheet index
-- [x] `to_svg` and `to_pdf` (vector, embedded standard font text); write out/T7-*.pdf/svg from hand-built `ViewGeom`s in both styles and look at them
-- [x] check: cargo test -p pm-sheet
+### T26 workspace-tools · p:7 · m:sonnet · reads: sketch-ui, engine · owns: crates/pm-app/** except crates/pm-app/src/sketch/** · deps: T23 · status: todo
+- [ ] Sketch mode in the workspace: Sketches list in the side panel, Create menu (New sketch with plane + offset, Extrude, Revolve dialogs that append code per docs/sketch-ui.md), swap viewport for `SketchEditor`, route `Changed` → `Engine::update_sketch` → `set_doc`, `Finished` → back to 3D
+- [ ] Parameters manager: add, rename, delete, with the engine's refusal messages shown inline
+- [ ] Parts tree from `Engine::tree()`: expand/collapse, eye toggle, alt-click isolate (filter meshes before `Viewport::set_meshes`), selection synced both ways
+- [ ] check: cargo check -p pm-app
 
-## Phase 2 Interfaces
-gate: cargo run -p pm-cli -- build examples/bracket.pmod --out out/gate && ls out/gate/bracket.step out/gate/bracket.pdf out/gate/bracket.png
+### T27 bom · p:5 · m:sonnet · owns: crates/pm-sheet/** · deps: — · status: todo
+- [ ] Parts-list table from `SheetMeta::bom` above the title block (item, name, qty, material, size), registered as a keep-out for view layout; item balloons on the iso view when it fits; nothing drawn for 0-1 rows
+- [ ] Tests + out/T27-bom.pdf looked at
+- [ ] check: cargo test -p pm-sheet
 
-### T8 engine · p:9 · m:sonnet · reads: engine · owns: crates/pm-engine/**, crates/pm-cli/** · deps: T1 T2 T3 T5 T6 T7 · status: done
-- [x] Build pipeline per docs/engine.md (brep first, sdf fallback, panic/time guards, keep last good meshes), `summary` with volumes
-- [x] `export`/`export_to` for step, stl, pdf, svg, png; default drawing when the model has none; `render_png`
-- [x] `tools`: every tool in docs/engine.md with JSON schemas; errors as actionable text
-- [x] `pm` CLI: `build <file> --out <dir> [--step --stl --pdf --svg --png]`, `check <file>`, `params <file>`, `mcp [file]` (stdio via pm-mcp)
-- [x] check: cargo test -p pm-engine
+## Phase 6 Finish
+gate: cargo build --workspace && cargo test --workspace --exclude pm-app && for f in examples/*.pmod; do cargo run -q -p pm-cli -- check "$f" || exit 1; done
 
-### T9 mcp · p:4 · m:sonnet · reads: engine · owns: crates/pm-mcp/** · deps: — · status: done
-- [x] `serve_stdio` and `serve_http` with `rmcp` (own tokio runtime inside the crate): list/call map 1:1 onto `pm_engine::tools`, images as MCP image content
-- [x] Test with an in-process client against a fake tool call path (registry may still be empty: handle that)
-- [x] check: cargo test -p pm-mcp
+### T28 examples-2 · p:5 · m:sonnet · reads: lang · owns: examples/**, README.md · deps: T22 T23 T27 · status: todo
+- [ ] `examples/table.pmod` (assembly: top, 4 legs, bolts from `examples/parts/bolt.pmod` via import, params for size and bolt count), `examples/caster.pmod` (nested sub-assembly placed 4 times), `examples/sketch_plate.pmod` (two constrained sketches on different planes driven by shared params)
+- [ ] Build each (png, pdf, step), look at every picture and sheet (parts list present on assemblies); fix or log `NEED` for what is wrong
+- [ ] README: sketch tools, parameters, assemblies and imports
+- [ ] check: for f in examples/*.pmod; do cargo run -q -p pm-cli -- check "$f" || exit 1; done
 
-### T10 ai · p:4 · m:sonnet · reads: engine · owns: crates/pm-ai/** · deps: — · status: done
-- [x] Load the `claude-api` skill first; follow it for model id, streaming and tool use
-- [x] `ChatSession::send`: streaming Messages API agent loop over `pm_engine::tools` (blocking HTTP on the caller's thread, SSE parse, tool results incl. images, cancel flag, prompt caching of system + tools)
-- [x] System prompt: role, workflow (read source, edit, check diagnostics, render to verify), plus `pm_lang::REFERENCE`
-- [x] `AiConfig::load` (env, then ~/.config/paramod/settings.toml); tests with a canned SSE stream, no network
-- [x] check: cargo test -p pm-ai
-
-### T11 app-shell · p:7 · m:opus · reads: engine · owns: crates/pm-app/** except crates/pm-app/src/viewport/** · deps: — · status: done
-- [x] Theme + small widget kit (button, icon button, tabs, splitter, slider, toggle, select, text input, multi-line code editor with line numbers, scroll list), dark professional look
-- [x] Workspace: title/tool bar, left side panel (parts tree, params with sliders/toggles/selects bound to `Engine::set_param`), centre viewport slot, right chat panel, bottom drawer (tabs: Code, Problems, Drawings, Console), status bar; all panels resizable/collapsible
-- [x] Document flow: open/save `.pmod`, edit code → debounce → rebuild on a background thread, diagnostics list jumps to line, `on_change` refresh when an agent edits
-- [x] Chat panel on `pm_ai::ChatSession` (streamed text, tool activity chips, cancel, missing-key hint); start `pm_mcp::serve_http` and show its URL; export menu (STEP, STL, PDF, SVG, PNG)
-- [x] `src/viewport/mod.rs`: placeholder `Viewport` view with the interface T12 will fill (set meshes, camera presets, selection callback)
-- [x] check: cargo check -p pm-app
-
-### T12 viewport · p:7 · m:sonnet · owns: crates/pm-app/src/viewport/** · deps: T5 T11 · status: done
-- [x] gpui element that renders `pm_render` frames at device pixel size and paints them (`RenderImage` + `paint_image`, drop stale images); re-render only when camera, model or size changes, off the UI thread
-- [x] Orbit / pan / zoom (mouse + trackpad), fit, view presets + ortho toggle, view cube or preset buttons, hover and click picking wired to the parts tree
-- [x] Display toggles (edges, grid, shadows, AO, backdrop)
-- [x] check: cargo check -p pm-app
-
-## Phase 3 Finish
-gate: cargo build --workspace && cargo test --workspace --exclude pm-app
-
-### T13 examples · p:5 · m:sonnet · reads: lang, engine · owns: examples/**, README.md · deps: T8 · status: done
-- [x] Six showcase models: mechanical (bracket, flanged bearing housing, filleted shelled enclosure with vents, gear or pulley) and architectural (panel wall like ~/code/backdrop, small pavilion), each with params and a `drawing` block
-- [x] `pm build` each to out/examples/; look at every PNG and PDF; fix kernel bugs you hit in finished threads' crates (take a lock per WORKER.md) or log `NEED`
-- [x] README: what it is, run, language tour, MCP setup for Claude Code
-- [x] check: for f in examples/*.pmod; do cargo run -q -p pm-cli -- check "$f" || exit 1; done
-
-### T16 draft-extents · p:7 · m:sonnet · owns: crates/pm-draft/** · deps: T8 · status: done
-- [x] Bug: on `pm build examples/bracket.pmod` the Top view dimensions read 79.58 x 49.58 but the part is 80 x 50 (Front says 80). Rounded corners lose ~0.2 mm per side: view extents and the vertices dimensions snap to must include silhouette tangent extremes of curved faces (true extreme, not chord ends), in every view
-- [x] Test: rounded-rect plate 80 x 50 r6 from the real pipeline (pm-lang + pm-brep dev-deps) has min/max exactly 80 x 50 within 1e-3 in top, front and right; a cylinder's front view is exactly its diameter wide
-- [x] check: cargo test -p pm-draft
-
-### T15 polish · p:6 · m:sonnet · owns: crates/pm-sheet/**, crates/pm-render/** · deps: T8 · status: done
-- [x] Sheets, judged on `pm build examples/bracket.pmod` output next to ~/code/backdrop/drawings/backdrop_drawings.pdf: centre the view block in the free area and fill the sheet (pick the scale that fills best; add 1:1.5-style gaps only if standard, else rearrange views); no orphan dimension text outside its extension lines (see the stray "20"s on out/T7-mech.pdf top view); cutting-plane marker with arrows and letters on the parent view of each section; notes block sized to the sheet
-- [x] Dense views (SDF-meshed parts): keep layout under ~2 s (spatial index for collision checks)
-- [x] Render: ground grid subtler on the dark backdrop (thinner, lower contrast, major/minor lines); wood grain scaled to part size and toned down; re-render out/T5-*.png and look
-- [x] check: cargo test -p pm-sheet && cargo test -p pm-render
-
-### T17 drawings-2 · p:6 · m:sonnet · owns: crates/pm-sheet/**, crates/pm-draft/** · deps: T13 T15 T16 · status: done
-- [x] Rebuild all six examples (`pm build examples/<n>.pmod --out out/T17`) and look at every sheet (`render_sheet_png` / the PDF) next to ~/code/backdrop/drawings/backdrop_drawings.pdf pages 1-2; list what looks wrong before changing code
-- [x] Layout: use the whole sheet (views should not stack down the left with the right third empty: front/top/right in third-angle positions, iso top-right, sections placed beside or below), balanced margins
-- [x] Dimensions: hole/feature positions on the view where the feature is seen face-on (not only in the section); de-crowd chains (drop sub-dimensions that do not fit, stagger tiers, no overlapping text or arrows); fix the stacked-dimension look on wall.pmod's plan; architectural sheets read like the backdrop ones (tick chains outside the outline, overall on the outer tier)
-- [x] Rounded corners: detect corner arcs in pm-draft (without losing the tangent extreme points) and call out `R6` / `4x R6` once per size
-- [x] No debug prints left in pm-draft; lint empty on all six examples
-- [x] check: cargo test -p pm-sheet && cargo test -p pm-draft
-
-### T18 exact-dims · p:6 · m:sonnet · owns: crates/pm-sheet/**, crates/pm-engine/src/export.rs · deps: T17 · status: done
-- [x] Bug: T17's number snapping in crates/pm-sheet/src/fmt.rs rounds real dimensions (12.07 prints as 12) even for exact B-rep parts. A drawing must never misstate an exact dimension. Add `approx: bool` (default false) to `SheetMeta`; snap mesh noise only when it is true; otherwise print the true value at the style's precision (mm: up to 2 decimals, trailing zeros trimmed; architectural: nearest 1/16")
-- [x] pm-engine `sheets()` sets `approx` when any part shown on that drawing was built by the SDF backend, and adds a note line "Dimensions approximate (meshed geometry)" on those sheets
-- [x] Tests: a 12.07 x 30 exact box dimensions as 12.07; the six examples still have empty lint (crates/pm-sheet/tests/examples.rs)
-- [x] check: cargo test -p pm-sheet && cargo test -p pm-engine
-
-### T19 true-curves · p:6 · m:sonnet · owns: crates/pm-draft/** · deps: T18 · status: done
-- [x] Bug: on exact B-rep parts, drawing values measured off tessellated curves are short by the chord sag: `pm build examples/housing.pmod` section bore reads 46.99 (source 47), gear shows 51.97 and 4.99. Find every place pm-draft measures off facets (section cut points where the plane crosses a mesh edge of a curved face, circle fits from chord vertices, extents) and correct to the true curve: use vertex normals / fitted circle (as src/extreme.rs does for silhouettes) to move cut points and fitted radii onto the real surface, so linework, `circles`, `cut_loops` and min/max agree with the model to 1e-3
-- [x] Tests through the real pipeline (pm-lang + pm-brep): housing section bore is 47.000 +-1e-3; a plate with a D=10 hole gives circle radius 5.000 +-1e-3 in top view and a 10.000 wide gap in the section through it; existing tests still pass
-- [x] Rebuild the six examples and confirm no x.99 / x.01 / x.97 values remain on B-rep sheets (grep the SVG text)
-- [x] check: cargo test -p pm-draft && cargo test -p pm-sheet
-
-### T14 app-qa · p:5 · m:sonnet · owns: crates/pm-app/** · deps: T9 T10 T12 T13 T15 T16 · status: done
-- [x] Launch `paramod examples/bracket.pmod`; confirm it stays up, model shows, params move it, code edits rebuild, exports write files
-- [x] Drawings tab shows the sheets (rasterised or vector) and stays in sync; examples menu
-- [x] Fix layout/visual rough edges found; confirm the MCP URL answers `tools/list`
-- [x] check: cargo build -p pm-app
+### T29 app-qa-2 · p:5 · m:sonnet · reads: sketch-ui · owns: crates/pm-app/**, docs/screenshots.html, docs/screenshots/** · deps: T25 T26 T28 · status: todo
+- [ ] Extend `--selftest` to drive for real: new sketch, draw a rectangle and a circle, constrain and dimension them with a param expression until fully constrained, finish, extrude as a new part, change the param and see the part follow; parameters add/rename/delete; assembly tree expand, hide, isolate, select
+- [ ] Fix what it finds; say plainly which steps were seen working and which were not
+- [ ] Add sketch-mode and assembly screenshots (window only) to docs/screenshots.html and docs/screenshots/
+- [ ] check: cargo build -p pm-app && cargo test -p pm-app

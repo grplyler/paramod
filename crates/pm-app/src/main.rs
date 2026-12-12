@@ -2,6 +2,7 @@
 mod chat;
 mod doc;
 mod editor;
+mod sketch;
 mod theme;
 mod viewport;
 mod widgets;

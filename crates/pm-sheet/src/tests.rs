@@ -115,7 +115,7 @@ fn drawing(style: DraftStyle, size: SheetSize, notes: Vec<String>) -> DrawingSpe
 }
 
 fn meta(unit: Unit, n: usize, of: usize) -> SheetMeta {
-    SheetMeta { project: "PARAMOD SAMPLE".into(), date: "2026-12-12".into(), unit, sheet_no: n, sheet_count: of, approx: false }
+    SheetMeta { project: "PARAMOD SAMPLE".into(), date: "2026-12-12".into(), unit, sheet_no: n, sheet_count: of, approx: false, bom: vec![] }
 }
 
 #[test]

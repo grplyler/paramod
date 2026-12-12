@@ -308,6 +308,8 @@ impl Ev {
                                 self.diags.push(Diagnostic::warning(format!("duplicate part name \"{}\"", name.0), name.1));
                             }
                             scene.parts.push(Part {
+                                path: vec![],
+                                def: name.0.clone(),
                                 name: name.0,
                                 shape: s.shape,
                                 color: s.color.unwrap_or_else(|| builtins::parse_color("steel").unwrap_or([0.5; 4])),

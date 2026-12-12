@@ -76,7 +76,7 @@ impl Engine {
             let shown: &[pm_core::PartMesh] = if named.is_empty() { &self.meshes } else { &named };
             let views: Vec<_> = spec.views.iter().map(|v| pm_draft::project(shown, v)).collect();
             let approx = shown.iter().any(|m| m.backend != pm_core::Backend::Brep && !m.mesh.is_empty());
-            let meta = SheetMeta { project: project.clone(), date: date.clone(), unit: self.built_scene.unit, sheet_no: i + 1, sheet_count: count, approx };
+            let meta = SheetMeta { project: project.clone(), date: date.clone(), unit: self.built_scene.unit, sheet_no: i + 1, sheet_count: count, approx, bom: vec![] };
             if approx {
                 let mut spec = spec.clone();
                 spec.notes.push("Dimensions approximate (meshed geometry)".into());

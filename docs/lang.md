@@ -142,3 +142,60 @@ part "bracket" = (plate - row) |> color("#b8bec9") |> material("metal")
 
 drawing "bracket" { sheet A3; view front; view top; view iso; section A y = depth / 2 }
 ```
+
+## v1 additions (contract T20: implement, then fold into the sections above)
+
+### Sketch planes and construction geometry
+
+```
+let side = sketch on xz offset 10 {        // planes: xy (default), xz, yz; offset is an expression
+  point a = [0, 0]; point b = [40, 0]; point c = [40, 25]
+  line ab = a b; line bc = b c; line ca = c a
+  construction line axis = a c              // constrains, but is not part of the profile
+  fix a; horizontal ab; vertical bc; length ab = width
+}
+part "rib" = side |> extrude(thick)         // extrudes along the plane normal from the plane
+```
+
+Plane axes (u, v, normal): `xy` = (X, Y, +Z); `xz` = (X, Z, -Y), drawn as seen from the front;
+`yz` = (Y, Z, +X). `extrude(p, h, sym = false)`: negative `h` goes the other way, `sym = true`
+centres the solid on the plane. `revolve` of a placed sketch turns around the sketch's v axis.
+A sketch value is still a profile everywhere else (`+ - &`, `offset`, ...), where its plane is ignored.
+
+### Components and assemblies
+
+```
+import "bolt.pmod" as bolt                  // another model; relative to this file
+
+let top = comp("top", box(width, depth, 20) |> move(0, 0, height))
+let leg = comp("leg", cyl(d = 40, h = height))
+let m8  = bolt(d = 8, len = 30)             // the imported model with params overridden
+
+assembly "table" = [
+  top,
+  leg |> grid(2, 2, width - 80, depth - 80) |> move(40, 40, 0),   // 4 instances, one definition
+  [for i in 0..4: m8 |> on(top, side = "top") |> move(20 + i * 50, 20, 0)],
+]
+```
+
+- `comp(name, solid)` makes a component: a named solid that can be placed many times. Colour and
+  material come from the solid.
+- `move`, `rot`, `mirror` on a component (or an assembly value) place an instance; the definition is
+  shared. `linear`, `polar`, `grid` on a component give a list of instances, not a union.
+- `asm(name, [children])` groups components, instances and other assemblies into a sub-assembly
+  value that can itself be placed and patterned. Nested lists are flattened.
+- `import "file.pmod" as name` binds a function: `name(param = value, ...)` evaluates that file with
+  the overrides and returns its parts and assemblies as one assembly value called `name`.
+- Top level `assembly "name" = [children]` outputs the tree. Each instance becomes a `Part` whose
+  shape is `Transform(placement, definition)`, `path` is the assembly names above it and `def` is the
+  component name; instance names are the component name, numbered when repeated ("leg 1".."leg 4").
+  `part` still works beside it for single solids.
+- Placement helpers, all plain expressions so they follow params: `bbox(s)` returns
+  `[min, max, size, center]` (each `[x, y, z]`) of a solid, component or assembly;
+  `on(s, target, side = "top", offset = 0)` moves `s` so it sits centred against that side of
+  `target` (`top bottom left right front back`), touching, plus `offset`.
+
+### Drawings of assemblies
+
+A `drawing` named after an assembly shows the whole assembly and gets a parts list (item, name,
+quantity). Named after a component, it shows that component's definition alone.

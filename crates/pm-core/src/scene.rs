@@ -50,6 +50,15 @@ pub struct Part {
     /// Linear RGBA, 0..1.
     pub color: [f32; 4],
     pub material: Material,
+    /// Assembly names from the root down to this instance's parent; empty for a top-level part.
+    /// An instance's `shape` is `Shape::Transform(placement, definition)`, so instances of one
+    /// component share the inner shape (the engine meshes it once).
+    #[serde(default)]
+    pub path: Vec<String>,
+    /// Component name this instance was made from (equals `name` for a plain part). Parts with the
+    /// same `def` and the same inner shape are one line in a parts list.
+    #[serde(default)]
+    pub def: String,
 }
 
 /// Result of evaluating a model source. Always returned, even with errors (then `parts` may be
