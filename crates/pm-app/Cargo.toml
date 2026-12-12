@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 pm-core.workspace = true
 pm-engine.workspace = true
+pm-lang.workspace = true
 pm-render.workspace = true
 pm-mcp.workspace = true
 pm-ai.workspace = true
