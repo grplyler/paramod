@@ -140,3 +140,25 @@ fn sheets_state_exact_dims_and_flag_meshed_ones() {
     let svgs = m.svg_sheets(None).unwrap();
     assert!(svgs.iter().all(|s| s.contains("Dimensions approximate") && s.contains("geometry)")));
 }
+
+#[test]
+fn default_sheet_is_letter_and_settable_but_explicit_sheet_wins() {
+    use pm_core::SheetSize;
+    let src = BRACKET.lines().filter(|l| l.trim() != "sheet A3").collect::<Vec<_>>().join("\n");
+    let mut e = Engine::new();
+    e.set_source(&src);
+    assert_eq!(e.default_sheet(), SheetSize::Letter);
+    let s = &e.sheets(None).unwrap()[0];
+    assert!((s.width_mm - 279.4).abs() < 1e-6 && (s.height_mm - 215.9).abs() < 1e-6);
+    e.set_default_sheet(SheetSize::A3);
+    assert!((e.sheets(None).unwrap()[0].width_mm - 420.0).abs() < 1e-6);
+    // a `sheet` line in the source is not overridden
+    let mut e2 = Engine::new();
+    e2.set_source(BRACKET);
+    e2.set_default_sheet(SheetSize::ArchD);
+    assert!((e2.sheets(None).unwrap()[0].width_mm - 420.0).abs() < 1e-6);
+    // the tools take an optional size and leave the engine default alone
+    let sh = engine();
+    let r = tools::call(&sh, "render_drawing", &json!({"sheet_size": "bogus"}));
+    assert!(r.is_error);
+}

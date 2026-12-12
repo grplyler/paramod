@@ -79,6 +79,7 @@ pub fn list() -> Vec<ToolSpec> {
             input_schema: json!({"type": "object", "properties": {
                 "drawing": {"type": "string", "description": "Drawing name (default: the first one)"},
                 "sheet": {"type": "integer", "minimum": 1, "description": "1-based sheet within the drawing (default 1)"},
+                "sheet_size": {"type": "string", "enum": SHEET_SIZES, "description": "Paper size for drawings with no `sheet` line (default: the engine's default, Letter)"},
                 "width": {"type": "integer", "minimum": 200, "maximum": 4000, "description": "Pixel width (default 1600)"}}}),
             mutates: false,
         },
@@ -88,7 +89,8 @@ pub fn list() -> Vec<ToolSpec> {
             input_schema: json!({"type": "object", "properties": {
                 "format": {"type": "string", "enum": ["step", "stl", "pdf", "svg", "png"]},
                 "path": {"type": "string", "description": "Output file path"},
-                "drawing": {"type": "string", "description": "Limit pdf/svg to one drawing"}}, "required": ["format", "path"]}),
+                "drawing": {"type": "string", "description": "Limit pdf/svg to one drawing"},
+                "sheet_size": {"type": "string", "enum": SHEET_SIZES, "description": "Paper size for drawings with no `sheet` line (default: the engine's default, Letter)"}}, "required": ["format", "path"]}),
             mutates: false,
         },
         ToolSpec { name: "list_examples", description: "Names of the bundled example models.", input_schema: none(), mutates: false },
@@ -99,6 +101,15 @@ pub fn list() -> Vec<ToolSpec> {
             mutates: false,
         },
     ]
+}
+
+const SHEET_SIZES: [&str; 8] = ["Letter", "Tabloid", "A4", "A3", "A2", "A1", "ArchC", "ArchD"];
+
+fn sheet_size_arg(args: &Json) -> Result<Option<pm_core::SheetSize>, String> {
+    match args.get("sheet_size").and_then(Json::as_str) {
+        None => Ok(None),
+        Some(s) => pm_core::SheetSize::parse(s).map(Some).ok_or_else(|| format!("unknown sheet_size `{s}`; use {}", SHEET_SIZES.join(", "))),
+    }
 }
 
 fn lock(engine: &SharedEngine) -> std::sync::MutexGuard<'_, Engine> {
@@ -286,15 +297,17 @@ fn run(engine: &SharedEngine, name: &str, args: &Json) -> Result<ToolOutput, Str
             let drawing = args.get("drawing").and_then(Json::as_str);
             let sheet = args.get("sheet").and_then(Json::as_u64).unwrap_or(1) as usize;
             let w = dim_arg(args, "width", 1600, 200, 4000);
-            let e = lock(engine);
+            let size = sheet_size_arg(args)?;
+            let mut e = lock(engine);
             // With no name, render the first drawing only.
             let name = match drawing {
                 Some(n) => Some(n.to_string()),
                 None => e.drawing_names().into_iter().next(),
             };
-            let sheets = e.sheets(name.as_deref()).map_err(|x| x.to_string())?;
+            let (sheets, png) = e
+                .with_sheet(size, |e| Ok((e.sheets(name.as_deref())?, e.render_sheet_png(name.as_deref(), sheet, w)?)))
+                .map_err(|x: anyhow::Error| x.to_string())?;
             let lint: Vec<String> = sheets.get(sheet.saturating_sub(1)).map(|s| s.lint.clone()).unwrap_or_default();
-            let png = e.render_sheet_png(name.as_deref(), sheet, w).map_err(|x| x.to_string())?;
             let mut text = format!("Drawing `{}`, sheet {sheet} of {}.", name.unwrap_or_default(), sheets.len());
             if !lint.is_empty() {
                 text.push_str("\nLayout lint (labels that could not be placed cleanly):\n");
@@ -313,8 +326,9 @@ fn run(engine: &SharedEngine, name: &str, args: &Json) -> Result<ToolOutput, Str
             };
             let path = str_arg(args, "path")?;
             let drawing = args.get("drawing").and_then(Json::as_str);
-            let e = lock(engine);
-            let written = e.export_to(fmt, drawing, Path::new(path)).map_err(|x| x.to_string())?;
+            let size = sheet_size_arg(args)?;
+            let mut e = lock(engine);
+            let written = e.with_sheet(size, |e| e.export_to(fmt, drawing, Path::new(path))).map_err(|x| x.to_string())?;
             Ok(ToolOutput::ok(format!("Wrote {}", written.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", "))))
         }
         "list_examples" => Ok(ToolOutput::ok(crate::examples().iter().map(|(n, _)| *n).collect::<Vec<_>>().join("\n"))),

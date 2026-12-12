@@ -107,6 +107,7 @@ fn drawing(style: DraftStyle, size: SheetSize, notes: Vec<String>) -> DrawingSpe
         name: "main".into(),
         title: "BASE PLATE WITH BOSS".into(),
         sheet: size,
+        sheet_set: true,
         scale: None,
         style,
         views: vec![],

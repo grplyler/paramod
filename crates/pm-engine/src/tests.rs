@@ -102,3 +102,22 @@ fn assembly_drawing_has_grouped_parts_list_and_component_drawing_shows_one() {
     let b = shown[0].mesh.aabb().unwrap();
     assert!((b.min[0] + 20.0).abs() < 1e-3 && (b.max[0] - 20.0).abs() < 1e-3);
 }
+
+#[test]
+fn drawing_named_after_a_repeated_subassembly_shows_one_copy() {
+    let src = r#"
+let wheel = comp("wheel", cyl(d = 20, h = 6, center = true) |> rot(90, 0, 0))
+let stem  = comp("stem", cyl(d = 6, h = 30))
+let caster = asm("caster", [stem, wheel |> move(0, 0, -10)])
+assembly "cart" = [ [for i in 0..2: caster |> move(i * 100, 0, 0)] ]
+drawing "caster" { view front }
+drawing "cart" { view front }
+"#;
+    let mut e = crate::Engine::new();
+    e.set_source(src);
+    assert_eq!(e.summary().errors, 0, "{:?}", e.diagnostics());
+    let one = e.drawn("caster").0;
+    let all = e.drawn("cart").0;
+    assert_eq!(one.len(), 2, "one caster: stem and wheel");
+    assert_eq!(all.len(), 4);
+}

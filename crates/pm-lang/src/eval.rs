@@ -601,6 +601,7 @@ impl Ev {
             name: d.name.0.clone(),
             title: d.name.0.clone(),
             sheet: SheetSize::default(),
+            sheet_set: false,
             scale: None,
             style: DraftStyle::default(),
             views: Vec::new(),
@@ -626,6 +627,7 @@ impl Ev {
                 spec.notes.push(s);
             }
             DItem::Sheet((n, s)) => {
+                spec.sheet_set = true;
                 spec.sheet = match n.as_str() {
                     "A4" => SheetSize::A4,
                     "A3" => SheetSize::A3,

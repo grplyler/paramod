@@ -45,10 +45,26 @@ pub struct BomRow {
 pub struct Sheet {
     pub width_mm: f64,
     pub height_mm: f64,
+    /// Paper millimetres per layout unit. The sheet is laid out on a canvas of
+    /// `width_mm / type_scale` x `height_mm / type_scale` units with every size (text, arrows,
+    /// line weights, dashes, title block) fixed in those units, then scaled by this one factor:
+    /// dimension text is 2.5 mm on Letter and proportionally larger on bigger sheets.
+    pub type_scale: f64,
     /// Labels that could not be placed without touching linework or other text.
     pub lint: Vec<String>,
     pub(crate) items: Vec<canvas::Item>,
     pub(crate) title: String,
+}
+
+/// Short side of the reference sheet (Letter), mm.
+const REF_SHORT_MM: f64 = 215.9;
+/// Dimension text height on the reference sheet, mm (comfortable when printed at 100%).
+const REF_TEXT_MM: f64 = 2.5;
+
+/// Paper mm per layout unit for a sheet: one factor from the short side, so every size scales
+/// together. Layout constants are written in layout units where dimension text is `dim::TEXT`.
+pub fn type_scale_for(sheet_mm: (f64, f64)) -> f64 {
+    sheet_mm.0.min(sheet_mm.1) / REF_SHORT_MM * REF_TEXT_MM / dim::TEXT
 }
 
 const MARGIN: f64 = 8.0;
@@ -557,16 +573,18 @@ fn wrap(s: &str, width: f64, size: f64) -> Vec<String> {
 }
 
 pub fn layout(spec: &DrawingSpec, views: &[ViewGeom], meta: &SheetMeta) -> Sheet {
-    let (w, h) = spec.sheet.mm();
+    let (pw, ph) = spec.sheet.mm();
+    let k = type_scale_for((pw, ph));
+    let (w, h) = (pw / k, ph / k);
     let arch = spec.style == DraftStyle::Architectural;
     let imperial = matches!(meta.unit, Unit::In | Unit::Ft);
     let arch_imp = arch && imperial;
-    let umm = meta.unit.to_mm();
+    let umm = meta.unit.to_mm() / k;
     let has_notes = !spec.notes.is_empty();
 
     let right = w - MARGIN - 4.0;
     let notes_w = (w * NOTES_FRAC).max(NOTES_MIN);
-    let nscale = (w / 420.0).clamp(0.85, 1.6);
+    let nscale = 1.0;
     let area = Rect { x0: MARGIN + 4.0, y0: MARGIN + TITLE_H + 4.0, x1: right, y1: h - MARGIN - 4.0 };
     // the notes box sits above the title block, bottom right; views may use the rest of the sheet
     let (nfs, npitch) = (2.8 * nscale, 4.0 * nscale);
@@ -930,11 +948,11 @@ pub fn layout(spec: &DrawingSpec, views: &[ViewGeom], meta: &SheetMeta) -> Sheet
     let style_tag = if arch { "ARCHITECTURAL" } else { "MECHANICAL" };
     cv.text_raw(bx1 - 2.0, by0 + 1.5, &format!("{style_tag}  |  paramod"), 1.8, false, Align::R);
 
-    Sheet { width_mm: w, height_mm: h, lint, items: cv.items, title: format!("{sheet_no}. {title}") }
+    Sheet { width_mm: pw, height_mm: ph, type_scale: k, lint, items: cv.items, title: format!("{sheet_no}. {title}") }
 }
 
 pub fn to_svg(sheet: &Sheet) -> String {
-    out::svg(sheet.width_mm, sheet.height_mm, &sheet.items)
+    out::svg(sheet.width_mm, sheet.height_mm, sheet.type_scale, &sheet.items)
 }
 
 /// Vector PDF, one page per sheet, real text.
@@ -944,7 +962,7 @@ pub fn to_pdf(sheets: &[Sheet]) -> anyhow::Result<Vec<u8>> {
     }
     let pages: Vec<out::PdfPage> = sheets
         .iter()
-        .map(|s| out::PdfPage { w_mm: s.width_mm, h_mm: s.height_mm, items: &s.items, title: &s.title })
+        .map(|s| out::PdfPage { w_mm: s.width_mm, h_mm: s.height_mm, k: s.type_scale, items: &s.items, title: &s.title })
         .collect();
     Ok(out::pdf(&pages))
 }
@@ -955,6 +973,6 @@ mod tests;
 #[cfg(test)]
 impl Sheet {
     fn as_ref_for_test(&self) -> Sheet {
-        Sheet { width_mm: self.width_mm, height_mm: self.height_mm, lint: self.lint.clone(), items: self.items.clone(), title: self.title.clone() }
+        Sheet { width_mm: self.width_mm, height_mm: self.height_mm, type_scale: self.type_scale, lint: self.lint.clone(), items: self.items.clone(), title: self.title.clone() }
     }
 }

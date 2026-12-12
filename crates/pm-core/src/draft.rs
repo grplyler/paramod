@@ -13,10 +13,11 @@ pub enum DraftStyle {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SheetSize {
     A4,
-    #[default]
     A3,
     A2,
     A1,
+    /// 8.5 x 11 in landscape: the default sheet.
+    #[default]
     Letter,
     Tabloid,
     ArchC,
@@ -24,6 +25,28 @@ pub enum SheetSize {
 }
 
 impl SheetSize {
+    pub const ALL: [SheetSize; 8] =
+        [SheetSize::A4, SheetSize::A3, SheetSize::A2, SheetSize::A1, SheetSize::Letter, SheetSize::Tabloid, SheetSize::ArchC, SheetSize::ArchD];
+
+    /// The name used in `sheet` lines and on the command line ("Letter", "A3", "ArchD").
+    pub fn name(self) -> &'static str {
+        match self {
+            SheetSize::A4 => "A4",
+            SheetSize::A3 => "A3",
+            SheetSize::A2 => "A2",
+            SheetSize::A1 => "A1",
+            SheetSize::Letter => "Letter",
+            SheetSize::Tabloid => "Tabloid",
+            SheetSize::ArchC => "ArchC",
+            SheetSize::ArchD => "ArchD",
+        }
+    }
+
+    /// Parse a sheet name, ignoring case ("letter", "a3", "archd").
+    pub fn parse(s: &str) -> Option<SheetSize> {
+        Self::ALL.into_iter().find(|z| z.name().eq_ignore_ascii_case(s.trim()))
+    }
+
     /// Landscape size in millimetres.
     pub fn mm(self) -> (f64, f64) {
         match self {
@@ -83,6 +106,9 @@ pub struct DrawingSpec {
     pub name: String,
     pub title: String,
     pub sheet: SheetSize,
+    /// The source has a `sheet` line (so a user-set default sheet does not override it).
+    #[serde(default)]
+    pub sheet_set: bool,
     /// Paper/model, e.g. 0.5 for 1:2. `None` = pick a standard scale that fits.
     pub scale: Option<f64>,
     pub style: DraftStyle,

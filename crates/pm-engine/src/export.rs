@@ -32,12 +32,21 @@ pub fn stl(meshes: &[&Mesh], scale: f64) -> Vec<u8> {
     out
 }
 
+/// "caster 2" -> "caster": an instance name without its trailing number.
+fn base_name(s: &str) -> &str {
+    match s.rsplit_once(' ') {
+        Some((b, n)) if !b.is_empty() && !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) => b,
+        _ => s,
+    }
+}
+
 fn default_spec(title: &str) -> DrawingSpec {
     let view = |kind, hidden| ViewSpec { kind, label: None, scale: None, hidden_lines: hidden, dims: pm_core::DimMode::Auto };
     DrawingSpec {
         name: "default".into(),
         title: title.into(),
-        sheet: SheetSize::A3,
+        sheet: SheetSize::default(),
+        sheet_set: false,
         scale: None,
         style: DraftStyle::Mechanical,
         views: vec![view(ViewKind::Front, true), view(ViewKind::Top, true), view(ViewKind::Right, true), view(ViewKind::Iso, false)],
@@ -58,7 +67,10 @@ impl Engine {
     pub fn sheets(&self, drawing: Option<&str>) -> anyhow::Result<Vec<Sheet>> {
         anyhow::ensure!(self.meshes.iter().any(|m| !m.mesh.is_empty()), "the model has no geometry to draw; fix the errors in `get_source` first");
         let project = self.path.as_ref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "paramod".into());
-        let all: Vec<DrawingSpec> = if self.built_scene.drawings.is_empty() { vec![default_spec(&project)] } else { self.built_scene.drawings.clone() };
+        let mut all: Vec<DrawingSpec> = if self.built_scene.drawings.is_empty() { vec![default_spec(&project)] } else { self.built_scene.drawings.clone() };
+        for d in all.iter_mut().filter(|d| !d.sheet_set) {
+            d.sheet = self.default_sheet;
+        }
         let chosen: Vec<&DrawingSpec> = match drawing {
             Some(n) => {
                 let v: Vec<_> = all.iter().filter(|d| d.name == n).collect();
@@ -95,7 +107,16 @@ impl Engine {
         let parts = &self.built_scene.parts;
         let live = |i: usize| !self.meshes[i].mesh.is_empty();
         let indices: Vec<usize> = (0..parts.len()).filter(|&i| live(i)).collect();
-        let under: Vec<usize> = indices.iter().copied().filter(|&i| parts[i].path.iter().any(|a| a == name)).collect();
+        let mut under: Vec<usize> = indices.iter().copied().filter(|&i| parts[i].path.iter().any(|a| a == name)).collect();
+        if under.is_empty() {
+            // a sub-assembly placed several times is "caster 1", "caster 2": the base name picks
+            // the first copy (its instance number is dropped), not everything
+            let hit = indices.iter().find_map(|&i| parts[i].path.iter().position(|a| base_name(a) == name).map(|j| (i, j)));
+            if let Some((i0, j)) = hit {
+                let prefix = parts[i0].path[..=j].to_vec();
+                under = indices.iter().copied().filter(|&i| parts[i].path.starts_with(&prefix)).collect();
+            }
+        }
         let (shown, list): (Vec<pm_core::PartMesh>, Vec<usize>) = if !under.is_empty() {
             (under.iter().map(|&i| self.meshes[i].clone()).collect(), under)
         } else if let Some(&i) = indices.iter().find(|&&i| !parts[i].path.is_empty() && parts[i].def == name) {

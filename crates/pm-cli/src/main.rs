@@ -8,8 +8,10 @@ use std::process::ExitCode;
 const USAGE: &str = "pm: paramod command line
 
 usage:
-  pm build <file.pmod> --out <dir> [--step] [--stl] [--pdf] [--svg] [--png]
+  pm build <file.pmod> --out <dir> [--step] [--stl] [--pdf] [--svg] [--png] [--sheet <name>]
       Write exports to <dir>. With no format flag: step, pdf and png.
+      --sheet sets the paper for drawings with no `sheet` line: Letter (default), Tabloid,
+      A4, A3, A2, A1, ArchC, ArchD.
   pm check <file.pmod>     Print diagnostics and a model summary; exit 1 on errors.
   pm params <file.pmod>    List the model's params.
   pm mcp [file.pmod]       Serve MCP over stdio (for Claude Code and other agents).";
@@ -59,6 +61,7 @@ fn cmd_build(args: &[String]) -> Result<ExitCode> {
     let mut file = None;
     let mut out = PathBuf::from(".");
     let mut fmts: Vec<ExportFormat> = vec![];
+    let mut sheet = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -68,6 +71,10 @@ fn cmd_build(args: &[String]) -> Result<ExitCode> {
             "--pdf" => fmts.push(ExportFormat::Pdf),
             "--svg" => fmts.push(ExportFormat::Svg),
             "--png" => fmts.push(ExportFormat::Png),
+            "--sheet" => {
+                let n = it.next().context("--sheet needs a size name")?;
+                sheet = Some(pm_core::SheetSize::parse(n).with_context(|| format!("unknown sheet `{n}` (Letter Tabloid A4 A3 A2 A1 ArchC ArchD)"))?);
+            }
             f if f.starts_with('-') => bail!("unknown option {f}\n\n{USAGE}"),
             f => file = Some(f.to_string()),
         }
@@ -76,7 +83,10 @@ fn cmd_build(args: &[String]) -> Result<ExitCode> {
     if fmts.is_empty() {
         fmts = vec![ExportFormat::Step, ExportFormat::Pdf, ExportFormat::Png];
     }
-    let e = open(&file)?;
+    let mut e = open(&file)?;
+    if let Some(s) = sheet {
+        e.set_default_sheet(s);
+    }
     if diagnostics(&e, &file) > 0 {
         eprintln!("not exporting: the model has errors");
         return Ok(ExitCode::from(1));

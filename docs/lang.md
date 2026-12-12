@@ -172,7 +172,7 @@ assembly "table" = [
 ```
 drawing "bracket" {
   title "Mounting bracket"
-  sheet A3                  // A4 A3 A2 A1 Letter Tabloid ArchC ArchD
+  sheet A3                  // A4 A3 A2 A1 Letter Tabloid ArchC ArchD; omit for Letter (8.5 x 11 in landscape)
   scale 1:2                 // omit to fit automatically
   style mechanical          // mechanical | architectural
   view front; view top; view right; view iso

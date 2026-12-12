@@ -93,6 +93,8 @@ pub struct Engine {
     insts: Vec<mesher::Inst>,
     cache: mesher::Cache,
     revision: u64,
+    /// Sheet for drawings without a `sheet` line (and the default drawing).
+    default_sheet: pm_core::SheetSize,
     on_change: Option<Box<dyn Fn(u64) + Send + Sync>>,
 }
 
@@ -104,7 +106,7 @@ impl Default for Engine {
 
 impl Engine {
     pub fn new() -> Self {
-        Self { source: String::new(), path: None, scene: Scene::default(), built_scene: Scene::default(), meshes: vec![], insts: vec![], cache: Default::default(), revision: 0, on_change: None }
+        Self { source: String::new(), path: None, scene: Scene::default(), built_scene: Scene::default(), meshes: vec![], insts: vec![], cache: Default::default(), revision: 0, default_sheet: pm_core::SheetSize::default(), on_change: None }
     }
     pub fn shared(self) -> SharedEngine {
         Arc::new(Mutex::new(self))
@@ -176,6 +178,29 @@ impl Engine {
         &self.meshes
     }
     /// Increments on every change to source or params.
+    /// The sheet used by drawings that have no `sheet` line (Letter unless changed).
+    pub fn default_sheet(&self) -> pm_core::SheetSize {
+        self.default_sheet
+    }
+    /// Change that default; bumps `revision` and fires `on_change` so sheets are redrawn.
+    pub fn set_default_sheet(&mut self, sheet: pm_core::SheetSize) {
+        if self.default_sheet != sheet {
+            self.default_sheet = sheet;
+            self.revision += 1;
+            if let Some(f) = &self.on_change {
+                f(self.revision);
+            }
+        }
+    }
+    /// Run `f` with `size` as the default sheet for this call only (no revision bump, no
+    /// `on_change`); `None` keeps the engine's default.
+    pub fn with_sheet<R>(&mut self, size: Option<pm_core::SheetSize>, f: impl FnOnce(&Engine) -> R) -> R {
+        let keep = self.default_sheet;
+        self.default_sheet = size.unwrap_or(keep);
+        let r = f(self);
+        self.default_sheet = keep;
+        r
+    }
     pub fn revision(&self) -> u64 {
         self.revision
     }

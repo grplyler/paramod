@@ -13,13 +13,15 @@ fn num(v: f64) -> String {
     if s.is_empty() || s == "-0" { "0".into() } else { s.to_string() }
 }
 
-pub fn svg(w: f64, h: f64, items: &[Item]) -> String {
+/// `w_mm` x `h_mm` is the paper; items are in layout units, `k` paper mm each.
+pub fn svg(w_mm: f64, h_mm: f64, k: f64, items: &[Item]) -> String {
+    let (w, h) = (w_mm / k, h_mm / k);
     let mut o = String::new();
     let _ = write!(
         o,
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}mm\" height=\"{}mm\" viewBox=\"0 0 {} {}\">\n",
-        num(w),
-        num(h),
+        num(w_mm),
+        num(h_mm),
         num(w),
         num(h)
     );
@@ -77,10 +79,10 @@ pub fn svg(w: f64, h: f64, items: &[Item]) -> String {
 
 const PT: f64 = 72.0 / 25.4;
 
-fn content(items: &[Item]) -> Vec<u8> {
+fn content(items: &[Item], k: f64) -> Vec<u8> {
     let mut o: Vec<u8> = Vec::new();
     let push = |o: &mut Vec<u8>, s: String| o.extend_from_slice(s.as_bytes());
-    push(&mut o, format!("q {PT:.6} 0 0 {PT:.6} 0 0 cm 1 J 1 j\n"));
+    push(&mut o, format!("q {:.6} 0 0 {:.6} 0 0 cm 1 J 1 j\n", PT * k, PT * k));
     for it in items {
         match it {
             Item::Line { a, b, w: lw, dash, gray } => {
@@ -138,6 +140,8 @@ fn content(items: &[Item]) -> Vec<u8> {
 pub struct PdfPage<'a> {
     pub w_mm: f64,
     pub h_mm: f64,
+    /// Paper mm per layout unit of `items`.
+    pub k: f64,
     pub items: &'a [Item],
     pub title: &'a str,
 }
@@ -170,7 +174,7 @@ pub fn pdf(pages: &[PdfPage]) -> Vec<u8> {
             )
             .into_bytes(),
         );
-        let data = content(p.items);
+        let data = content(p.items, p.k);
         let mut c = format!("<< /Length {} >>\nstream\n", data.len()).into_bytes();
         c.extend_from_slice(&data);
         c.extend_from_slice(b"endstream");
