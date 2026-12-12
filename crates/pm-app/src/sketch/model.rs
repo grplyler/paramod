@@ -361,6 +361,13 @@ pub fn add_entity(doc: &mut SketchDoc, prefix: &str, kind: pm_core::SkEntityKind
 /// Line from point `a` to the snapped end. Adds horizontal/vertical from the snap kind. Returns
 /// (end point name, line name), or None for a zero-length line.
 pub fn add_line(doc: &mut SketchDoc, a: &str, end: &Snap) -> Option<(String, String)> {
+    if let SnapKind::Point(n) = &end.kind {
+        let dup = n == a
+            || doc.entities.iter().any(|e| matches!(&e.kind, E::Line { a: x, b: y } if (x == a && y == n) || (x == n && y == a)));
+        if dup {
+            return None;
+        }
+    }
     let b = place_point(doc, end);
     if b == a {
         return None;

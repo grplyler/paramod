@@ -178,6 +178,18 @@ fn sketch_line_tool_esc_ends_chain_and_reuses_points() {
 }
 
 #[test]
+fn sketch_line_tool_refuses_duplicate_segment() {
+    let mut d = SketchDoc { name: "s".into(), ..Default::default() };
+    let mut t = Tools::default();
+    t.set(Tool::Line);
+    t.click(&mut d, snap_none([0.0, 0.0]));
+    assert!(t.click(&mut d, snap_none([10.0, 5.0])));
+    assert!(!t.click(&mut d, Snap { pos: [0.0, 0.0], kind: SnapKind::Point("p1".into()) }), "back onto the same line");
+    assert_eq!(d.entities.len(), 1);
+    assert!(matches!(t.pending, Pending::Line { .. }), "chain continues");
+}
+
+#[test]
 fn sketch_rect_tool() {
     let mut d = SketchDoc { name: "s".into(), ..Default::default() };
     let mut t = Tools::default();

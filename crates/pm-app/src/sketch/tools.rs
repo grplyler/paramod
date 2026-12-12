@@ -124,7 +124,7 @@ impl Tools {
                 true
             }
             (Tool::Line, Pending::Line { start, last, lines }) => {
-                let closing = matches!(&s.kind, SnapKind::Point(n) if *n == start) && lines >= 1;
+                let closing = matches!(&s.kind, SnapKind::Point(n) if *n == start) && lines >= 2;
                 match add_line(doc, &last, &s) {
                     Some((end, _)) => {
                         if !closing {
