@@ -55,13 +55,13 @@ gate: cargo test --workspace --exclude pm-app
 - [ ] Fold the sketch parts of "v1 additions" into the main sections of docs/lang.md
 - [ ] check: cargo test -p pm-lang
 
-### T22 lang-assembly · p:8 · m:sonnet · reads: lang · owns: crates/pm-lang/** · deps: T21 · status: todo
-- [ ] `comp`, `asm`, top-level `assembly`, transforms and patterns on components (instances, shared definition), instance naming, `Part::path`/`def`
-- [ ] `import "file" as name` with param overrides via `eval_at` (cycle and missing-file errors as diagnostics), `bbox`, `on`
-- [ ] A `drawing` named after an assembly or component resolves (record what the engine needs in `DrawingSpec.name`; no pm-core change)
-- [ ] Tests: 4 legs share one definition; nested asm paths; import override; `on` stacks exactly; changing one param moves every dependent instance
-- [ ] Fold "Components and assemblies" into the main sections of docs/lang.md
-- [ ] check: cargo test -p pm-lang
+### T22 lang-assembly · p:8 · m:sonnet · reads: lang · owns: crates/pm-lang/** · deps: T21 · status: done
+- [x] `comp`, `asm`, top-level `assembly`, transforms and patterns on components (instances, shared definition), instance naming, `Part::path`/`def`
+- [x] `import "file" as name` with param overrides via `eval_at` (cycle and missing-file errors as diagnostics), `bbox`, `on`
+- [x] A `drawing` named after an assembly or component resolves (record what the engine needs in `DrawingSpec.name`; no pm-core change)
+- [x] Tests: 4 legs share one definition; nested asm paths; import override; `on` stacks exactly; changing one param moves every dependent instance
+- [x] Fold "Components and assemblies" into the main sections of docs/lang.md
+- [x] check: cargo test -p pm-lang
 
 ### T23 engine-assembly · p:8 · m:sonnet · reads: engine, lang · owns: crates/pm-engine/**, crates/pm-cli/** · deps: — · status: done
 - [x] Mesh cache keyed by the definition (peel a part's outer `Transform`, hash the inner shape): build B-rep/SDF once per definition, transform the mesh per instance, reuse across rebuilds so a param change only rebuilds definitions that changed
@@ -102,6 +102,7 @@ gate: cargo build --workspace && cargo test -p pm-app
 - [ ] Default sheet is Letter, 8.5 x 11 in landscape (`SheetSize` default, the language's default for a `drawing` without `sheet`, the engine's default drawing). A `sheet` line in a drawing block still wins; examples that name a sheet keep it
 - [ ] Let the user set it: `Engine::set_default_sheet(SheetSize)` / `default_sheet()` (applies to drawings with no `sheet` line), `pm build --sheet <name>`, and `export`/`render_drawing` agent tools take an optional `sheet`
 - [ ] Scale type with the sheet: one scale factor from the sheet's short side drives every text size, arrow/tick size, line weight, title block and notes/parts-list size, so Letter is comfortably readable when printed at 100% (dimension text about 2.5 mm) and ArchD is proportionally larger; no hard-coded sizes left
+- [ ] Engine fix (export.rs): a drawing named after a sub-assembly that is placed several times ("caster", whose instances are "caster 1", "caster 2") must resolve to one copy of it, matching the base name without the instance number; today it falls back to drawing everything
 - [ ] Build bracket and wall at Letter, A3 and ArchD to out/T30/, look at each; lint stays empty on all examples
 - [x] check: cargo test -p pm-sheet
 

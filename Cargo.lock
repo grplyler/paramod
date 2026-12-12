@@ -3875,6 +3875,7 @@ dependencies = [
  "pm-ai",
  "pm-core",
  "pm-engine",
+ "pm-lang",
  "pm-mcp",
  "pm-render",
  "serde_json",
@@ -3953,6 +3954,7 @@ version = "0.1.0"
 dependencies = [
  "glam",
  "pm-core",
+ "pm-sdf",
  "pm-solve",
  "thiserror 2.0.21",
 ]
