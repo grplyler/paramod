@@ -1,0 +1,259 @@
+//! The document engine: source -> scene -> meshes -> exports. The app, the CLI, the MCP server and
+//! the chat agent all drive the model through this one type. CONTRACT (T0): public signatures are
+//! fixed, bodies owned by the engine thread. See docs/engine.md.
+use pm_core::{Diagnostic, Param, PartMesh, Scene, Value};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+mod export;
+mod mesher;
+pub mod tools;
+
+pub use export::rasterize;
+
+include!(concat!(env!("OUT_DIR"), "/examples.rs"));
+
+/// Examples bundled from `examples/*.pmod`: (name, source).
+pub fn examples() -> &'static [(&'static str, &'static str)] {
+    EXAMPLES
+}
+
+pub use pm_render::ViewPreset;
+
+pub type SharedEngine = Arc<Mutex<Engine>>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExportFormat {
+    Step,
+    Stl,
+    /// All drawings, one page per sheet.
+    Pdf,
+    /// One file per sheet; `export` returns the first, `export_to` writes name-1.svg, name-2.svg...
+    Svg,
+    Png,
+}
+
+/// Facts about the built model, for the UI status bar and for AI agents.
+#[derive(Clone, Debug, Default, serde::Serialize)]
+pub struct Summary {
+    pub unit: String,
+    pub bounds_min: [f64; 3],
+    pub bounds_max: [f64; 3],
+    pub parts: Vec<PartSummary>,
+    pub drawings: Vec<String>,
+    pub errors: usize,
+    pub warnings: usize,
+}
+
+#[derive(Clone, Debug, Default, serde::Serialize)]
+pub struct PartSummary {
+    pub name: String,
+    /// "brep" or "sdf".
+    pub backend: String,
+    pub triangles: usize,
+    pub size: [f64; 3],
+    pub volume: f64,
+}
+
+pub struct Engine {
+    source: String,
+    path: Option<PathBuf>,
+    scene: Scene,
+    /// The scene `meshes`/`breps` were built from (differs from `scene` while the source has errors).
+    built_scene: Scene,
+    meshes: Vec<PartMesh>,
+    breps: Vec<Option<pm_brep::Brep>>,
+    revision: u64,
+    on_change: Option<Box<dyn Fn(u64) + Send + Sync>>,
+}
+
+impl Default for Engine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Engine {
+    pub fn new() -> Self {
+        Self { source: String::new(), path: None, scene: Scene::default(), built_scene: Scene::default(), meshes: vec![], breps: vec![], revision: 0, on_change: None }
+    }
+    pub fn shared(self) -> SharedEngine {
+        Arc::new(Mutex::new(self))
+    }
+    pub fn open(path: &Path) -> anyhow::Result<Self> {
+        let mut e = Self::new();
+        e.path = Some(path.to_path_buf());
+        e.set_source(std::fs::read_to_string(path)?);
+        Ok(e)
+    }
+    pub fn save(&mut self, path: Option<&Path>) -> anyhow::Result<()> {
+        if let Some(p) = path {
+            self.path = Some(p.to_path_buf());
+        }
+        let p = self.path.clone().ok_or_else(|| anyhow::anyhow!("no file path"))?;
+        Ok(std::fs::write(p, &self.source)?)
+    }
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+    /// Replace the source, re-evaluate and re-mesh (blocking). Bumps `revision`, fires `on_change`.
+    pub fn set_source(&mut self, source: impl Into<String>) {
+        self.source = source.into();
+        self.scene = pm_lang::eval(&self.source);
+        let has_errors = self.scene.diagnostics.iter().any(|d| d.severity == pm_core::Severity::Error);
+        // With errors, keep the last good meshes so the viewport never goes blank.
+        if !(has_errors && self.meshes.iter().any(|m| !m.mesh.is_empty())) {
+            let built = mesher::build_all(&self.scene.parts);
+            for b in &built {
+                if let Some(w) = &b.warning {
+                    self.scene.diagnostics.push(Diagnostic::warning(w.clone(), pm_core::Span::default()));
+                }
+            }
+            self.meshes = built.iter().map(|b| b.pm.clone()).collect();
+            self.breps = built.into_iter().map(|b| b.brep).collect();
+            self.built_scene = self.scene.clone();
+        }
+        self.revision += 1;
+        if let Some(f) = &self.on_change {
+            f(self.revision);
+        }
+    }
+    /// Rewrite one param literal in the source, then as `set_source`.
+    pub fn set_param(&mut self, name: &str, value: Value) -> anyhow::Result<()> {
+        let src = pm_lang::set_param(&self.source, name, &value).map_err(anyhow::Error::msg)?;
+        self.set_source(src);
+        Ok(())
+    }
+    pub fn params(&self) -> &[Param] {
+        &self.scene.params
+    }
+    pub fn scene(&self) -> &Scene {
+        &self.scene
+    }
+    pub fn diagnostics(&self) -> &[Diagnostic] {
+        &self.scene.diagnostics
+    }
+    /// One mesh per part of the current revision (B-rep tessellation when exact build works, SDF
+    /// mesh otherwise).
+    pub fn meshes(&self) -> &[PartMesh] {
+        &self.meshes
+    }
+    /// Increments on every change to source or params.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+    /// Called (on the mutating thread) after every change; the app uses it to refresh the UI when
+    /// an agent edits the model.
+    pub fn set_on_change(&mut self, f: impl Fn(u64) + Send + Sync + 'static) {
+        self.on_change = Some(Box::new(f));
+    }
+    /// Facts about the current build (volumes in unit^3). Error/warning counts are for the current source.
+    pub fn summary(&self) -> Summary {
+        let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+        let mut parts = Vec::new();
+        for pm in &self.meshes {
+            let (mut size, mut any) = ([0.0; 3], false);
+            if let Some(b) = pm.mesh.aabb() {
+                any = true;
+                for i in 0..3 {
+                    lo[i] = lo[i].min(b.min[i] as f64);
+                    hi[i] = hi[i].max(b.max[i] as f64);
+                    size[i] = (b.max[i] - b.min[i]) as f64;
+                }
+            }
+            let _ = any;
+            parts.push(PartSummary {
+                name: pm.name.clone(),
+                backend: if pm.backend == pm_core::Backend::Brep { "brep" } else { "sdf" }.into(),
+                triangles: pm.mesh.indices.len() / 3,
+                size,
+                volume: mesher::volume(&pm.mesh).abs(),
+            });
+        }
+        if lo[0] > hi[0] {
+            lo = [0.0; 3];
+            hi = [0.0; 3];
+        }
+        let count = |s| self.scene.diagnostics.iter().filter(|d| d.severity == s).count();
+        Summary {
+            unit: self.built_scene.unit.name().into(),
+            bounds_min: lo,
+            bounds_max: hi,
+            parts,
+            drawings: self.drawing_names(),
+            errors: count(pm_core::Severity::Error),
+            warnings: count(pm_core::Severity::Warning),
+        }
+    }
+    /// Export bytes. `drawing` names one drawing for Pdf/Svg (all when `None`).
+    pub fn export(&self, format: ExportFormat, drawing: Option<&str>) -> anyhow::Result<Vec<u8>> {
+        anyhow::ensure!(
+            self.meshes.iter().any(|m| !m.mesh.is_empty()),
+            "the model has no geometry to export; check the diagnostics with `get_source`"
+        );
+        match format {
+            ExportFormat::Step => {
+                let parts: Vec<pm_brep::StepPart> = self
+                    .built_scene
+                    .parts
+                    .iter()
+                    .zip(&self.meshes)
+                    .zip(&self.breps)
+                    .filter(|((_, m), _)| !m.mesh.is_empty())
+                    .map(|((part, m), b)| pm_brep::StepPart { part, brep: b.as_ref(), mesh: &m.mesh })
+                    .collect();
+                Ok(pm_brep::write_step(&parts, self.built_scene.unit)?.into_bytes())
+            }
+            ExportFormat::Stl => {
+                let meshes: Vec<&pm_core::Mesh> = self.meshes.iter().map(|m| &m.mesh).collect();
+                Ok(export::stl(&meshes, self.built_scene.unit.to_mm()))
+            }
+            ExportFormat::Pdf => pm_sheet::to_pdf(&self.sheets(drawing)?),
+            ExportFormat::Svg => {
+                let svgs = self.svg_sheets(drawing)?;
+                Ok(svgs.into_iter().next().unwrap_or_default().into_bytes())
+            }
+            ExportFormat::Png => self.render_png(ViewPreset::Iso, 1600, 1200),
+        }
+    }
+    pub fn export_to(&self, format: ExportFormat, drawing: Option<&str>, path: &Path) -> anyhow::Result<Vec<PathBuf>> {
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir)?;
+        }
+        if format == ExportFormat::Svg {
+            let svgs = self.svg_sheets(drawing)?;
+            if svgs.len() > 1 {
+                let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "sheet".into());
+                let ext = path.extension().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "svg".into());
+                let mut out = vec![];
+                for (i, s) in svgs.iter().enumerate() {
+                    let p = path.with_file_name(format!("{stem}-{}.{ext}", i + 1));
+                    std::fs::write(&p, s)?;
+                    out.push(p);
+                }
+                return Ok(out);
+            }
+        }
+        std::fs::write(path, self.export(format, drawing)?)?;
+        Ok(vec![path.to_path_buf()])
+    }
+    /// Shaded PNG of the model from a preset view (own offscreen renderer).
+    pub fn render_png(&self, view: ViewPreset, width: u32, height: u32) -> anyhow::Result<Vec<u8>> {
+        let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+        for b in self.meshes.iter().filter_map(|m| m.mesh.aabb()) {
+            for i in 0..3 {
+                lo[i] = lo[i].min(b.min[i]);
+                hi[i] = hi[i].max(b.max[i]);
+            }
+        }
+        anyhow::ensure!(lo[0] <= hi[0], "the model has no geometry to render; check the diagnostics with `get_source`");
+        let camera = pm_render::Camera::preset(view, pm_core::Aabb { min: lo, max: hi });
+        let mut r = pm_render::Renderer::new()?;
+        r.set_meshes(&self.meshes);
+        let opts = pm_render::RenderOptions { backdrop: pm_render::Backdrop::Light, ..Default::default() };
+        pm_render::encode_png(&r.render(&camera, &opts, width.clamp(16, 4096), height.clamp(16, 4096)))
+    }
+}

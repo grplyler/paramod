@@ -1,0 +1,17 @@
+[package]
+name = "pm-brep"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+pm-core.workspace = true
+glam.workspace = true
+anyhow.workspace = true
+truck-modeling = "0.6"
+truck-shapeops = "0.4"
+truck-meshalgo = "0.4"
+truck-stepio = "0.3"
+truck-topology = "0.6"
+truck-polymesh = "0.6"
+truck-geometry = "0.5"

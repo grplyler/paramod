@@ -1,0 +1,33 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+# Shared deps only. A crate's private deps (truck, wgpu, rmcp, gpui, ...) go in that crate's own Cargo.toml.
+[workspace.dependencies]
+pm-core = { path = "crates/pm-core" }
+pm-lang = { path = "crates/pm-lang" }
+pm-solve = { path = "crates/pm-solve" }
+pm-sdf = { path = "crates/pm-sdf" }
+pm-brep = { path = "crates/pm-brep" }
+pm-render = { path = "crates/pm-render" }
+pm-draft = { path = "crates/pm-draft" }
+pm-sheet = { path = "crates/pm-sheet" }
+pm-engine = { path = "crates/pm-engine" }
+pm-mcp = { path = "crates/pm-mcp" }
+pm-ai = { path = "crates/pm-ai" }
+glam = { version = "0.34", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+thiserror = "2"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3

@@ -1,0 +1,603 @@
+//! The evaluator: items in source order -> `Scene`.
+use crate::ast::*;
+use crate::builtins::{self, combine, fmt_num, subtract, SetOp, BUILTINS};
+use crate::value::*;
+use pm_core::{
+    DimMode, Diagnostic, DraftStyle, DrawingSpec, Param, ParamKind, Part, Scene, SectionAxis, SheetSize, Span, Unit,
+    Value, ViewKind, ViewSpec,
+};
+use std::collections::HashMap;
+use std::rc::Rc;
+
+const STEP_LIMIT: u64 = 3_000_000;
+const LIST_LIMIT: usize = 100_000;
+const CALL_DEPTH: usize = 48;
+
+pub struct Ev {
+    pub unit: Unit,
+    pub globals: HashMap<String, V>,
+    pub fns: HashMap<String, Rc<FnAst>>,
+    pub frames: Vec<Vec<HashMap<String, V>>>,
+    pub diags: Vec<Diagnostic>,
+    steps: u64,
+}
+
+impl Ev {
+    pub fn new() -> Self {
+        Ev {
+            unit: Unit::Mm,
+            globals: HashMap::new(),
+            fns: HashMap::new(),
+            frames: vec![vec![]],
+            diags: Vec::new(),
+            steps: 0,
+        }
+    }
+
+    pub fn conv(&self, v: f64, u: Option<Unit>) -> f64 {
+        match u {
+            Some(u) => v * u.to_mm() / self.unit.to_mm(),
+            None => v,
+        }
+    }
+
+    fn report<T>(&mut self, r: R<T>) -> Option<T> {
+        match r {
+            Ok(v) => Some(v),
+            Err(Fail::Diag(d)) => {
+                self.diags.push(d);
+                None
+            }
+            Err(Fail::Silent) => None,
+        }
+    }
+
+    fn lookup(&self, name: &str) -> Option<&V> {
+        if let Some(f) = self.frames.last() {
+            for sc in f.iter().rev() {
+                if let Some(v) = sc.get(name) {
+                    return Some(v);
+                }
+            }
+        }
+        self.globals.get(name)
+    }
+
+    pub fn push_scope(&mut self) {
+        self.frames.last_mut().unwrap().push(HashMap::new());
+    }
+    pub fn pop_scope(&mut self) {
+        self.frames.last_mut().unwrap().pop();
+    }
+    pub fn bind_local(&mut self, name: &str, v: V) {
+        match self.frames.last_mut().unwrap().last_mut() {
+            Some(sc) => {
+                sc.insert(name.to_string(), v);
+            }
+            None => {
+                self.globals.insert(name.to_string(), v);
+            }
+        }
+    }
+
+    pub fn eval_num(&mut self, e: &Expr, what: &str) -> R<f64> {
+        let v = self.eval(e)?;
+        as_num(&v, e.span, what)
+    }
+
+    pub fn eval(&mut self, e: &Expr) -> R<V> {
+        self.steps += 1;
+        if self.steps > STEP_LIMIT {
+            return err(e.span, "evaluation is taking too long (step limit reached); is there a runaway loop?");
+        }
+        match &e.k {
+            EK::Num(v, u) => Ok(V::Num(self.conv(*v, *u))),
+            EK::Bool(b) => Ok(V::Bool(*b)),
+            EK::Str(s) => Ok(V::Str(s.clone())),
+            EK::List(items) => {
+                let mut out = Vec::with_capacity(items.len());
+                for i in items {
+                    out.push(self.eval(i)?);
+                }
+                Ok(V::List(out))
+            }
+            EK::Ident(n) => match self.lookup(n) {
+                Some(V::Poison) => Err(Fail::Silent),
+                Some(v) => Ok(v.clone()),
+                None if n == "pi" => Ok(V::Num(std::f64::consts::PI)),
+                None => {
+                    let mut names: Vec<String> = self.globals.keys().cloned().collect();
+                    if let Some(f) = self.frames.last() {
+                        for sc in f {
+                            names.extend(sc.keys().cloned());
+                        }
+                    }
+                    let hint = names
+                        .iter()
+                        .filter(|x| builtins_lev(n, x) <= 2)
+                        .min_by_key(|x| builtins_lev(n, x))
+                        .map(|x| format!(" (did you mean `{x}`?)"))
+                        .unwrap_or_default();
+                    err(e.span, format!("undefined name `{n}`{hint}"))
+                }
+            },
+            EK::Neg(x) => {
+                let v = self.eval(x)?;
+                Ok(V::Num(-as_num(&v, x.span, "the operand of `-`")?))
+            }
+            EK::Not(x) => match self.eval(x)? {
+                V::Bool(b) => Ok(V::Bool(!b)),
+                o => err(x.span, format!("`not` needs a bool, got {}", type_name(&o))),
+            },
+            EK::Bin(op, l, r) => {
+                if matches!(op, BinOp::And | BinOp::Or) {
+                    let a = match self.eval(l)? {
+                        V::Bool(b) => b,
+                        o => return err(l.span, format!("`and`/`or` need bools, got {}", type_name(&o))),
+                    };
+                    if (*op == BinOp::And && !a) || (*op == BinOp::Or && a) {
+                        return Ok(V::Bool(a));
+                    }
+                    return match self.eval(r)? {
+                        V::Bool(b) => Ok(V::Bool(b)),
+                        o => err(r.span, format!("`and`/`or` need bools, got {}", type_name(&o))),
+                    };
+                }
+                let a = self.eval(l)?;
+                let b = self.eval(r)?;
+                binop(*op, a, b, e.span)
+            }
+            EK::Call(c) => self.call(c, e.span),
+            EK::Index(x, i) => {
+                let xs = self.eval(x)?;
+                let iv = self.eval(i)?;
+                let idx = as_num(&iv, i.span, "an index")?;
+                let l = as_list(&xs, x.span, "the indexed value")?;
+                if idx.fract() != 0.0 || idx < 0.0 || idx as usize >= l.len() {
+                    return err(i.span, format!("index {} is out of range for a list of {}", fmt_num(idx), l.len()));
+                }
+                Ok(l[idx as usize].clone())
+            }
+            EK::If(c, a, b) => match self.eval(c)? {
+                V::Bool(true) => self.eval(a),
+                V::Bool(false) => self.eval(b),
+                o => err(c.span, format!("`if` needs a bool condition, got {}", type_name(&o))),
+            },
+            EK::Block(lets, last) => {
+                self.push_scope();
+                let r = (|| {
+                    for (n, _, ex) in lets {
+                        let v = self.eval(ex)?;
+                        self.bind_local(n, v);
+                    }
+                    self.eval(last)
+                })();
+                self.pop_scope();
+                r
+            }
+            EK::Range(a, b, incl) => {
+                let x = self.eval_num(a, "a range bound")?;
+                let y = self.eval_num(b, "a range bound")?;
+                let mut out = Vec::new();
+                let mut k = 0.0;
+                loop {
+                    let v = x + k;
+                    if (*incl && v > y + 1e-9) || (!*incl && v >= y - 1e-9) {
+                        break;
+                    }
+                    if out.len() >= LIST_LIMIT {
+                        return err(e.span, "range is too long");
+                    }
+                    out.push(V::Num(v));
+                    k += 1.0;
+                }
+                Ok(V::List(out))
+            }
+            EK::Comp { var, iter, filter, body } => {
+                let it = self.eval(iter)?;
+                let items = as_list(&it, iter.span, "the loop source")?.clone();
+                let mut out = Vec::new();
+                self.push_scope();
+                let r = (|| {
+                    for item in items {
+                        self.bind_local(var, item);
+                        if let Some(f) = filter {
+                            match self.eval(f)? {
+                                V::Bool(true) => {}
+                                V::Bool(false) => continue,
+                                o => return err(f.span, format!("a filter must be a bool, got {}", type_name(&o))),
+                            }
+                        }
+                        out.push(self.eval(body)?);
+                    }
+                    Ok(())
+                })();
+                self.pop_scope();
+                r?;
+                Ok(V::List(out))
+            }
+            EK::Sketch(sk) => self.eval_sketch(sk),
+        }
+    }
+
+    fn call(&mut self, c: &Call, span: Span) -> R<V> {
+        let user = self.fns.get(&c.name).cloned();
+        if user.is_none() && !BUILTINS.contains(&c.name.as_str()) {
+            let names: Vec<String> = self.fns.keys().cloned().collect();
+            return Err(builtins::unknown_function(&c.name, &names, c.name_span));
+        }
+        let mut pos = Vec::new();
+        let mut named = Vec::new();
+        for a in &c.args {
+            let v = self.eval(&a.value)?;
+            match &a.name {
+                None => pos.push((v, a.value.span)),
+                Some(n) => named.push((n.clone(), v, a.value.span)),
+            }
+        }
+        let args = Args { pos, named, span: Span { start: c.name_span.start, end: span.end } };
+        match user {
+            Some(f) => self.call_fn(&f, args),
+            None => builtins::call(&c.name, args),
+        }
+    }
+
+    fn call_fn(&mut self, f: &Rc<FnAst>, args: Args) -> R<V> {
+        if self.frames.len() > CALL_DEPTH {
+            return err(args.span, format!("`{}` recurses too deeply", f.name.0));
+        }
+        let slots: Vec<&str> = f.params.iter().map(|p| p.0.as_str()).collect();
+        let span = args.span;
+        let mut b = args.bind(&slots, &[])?;
+        self.frames.push(vec![HashMap::new()]);
+        let r = (|| {
+            for (name, def) in &f.params {
+                let v = match (b.take(name), def) {
+                    (Some((v, _)), _) => v,
+                    (None, Some(d)) => self.eval(d)?,
+                    (None, None) => return err(span, format!("missing argument `{name}` for `{}`", f.name.0)),
+                };
+                self.bind_local(name, v);
+            }
+            self.eval(&f.body)
+        })();
+        self.frames.pop();
+        r
+    }
+
+    // ---- top level ----
+
+    pub fn run(mut self, items: Vec<Item>) -> Scene {
+        let mut scene = Scene::default();
+        // `unit` first so numbers with suffixes convert correctly.
+        let mut seen_unit = false;
+        let mut first_item = true;
+        for it in &items {
+            if let Item::Unit(u, s) = it {
+                if seen_unit {
+                    self.diags.push(Diagnostic::error("`unit` may appear only once", *s));
+                } else {
+                    if !first_item {
+                        self.diags.push(Diagnostic::warning("`unit` should be the first line of the file", *s));
+                    }
+                    self.unit = *u;
+                    seen_unit = true;
+                }
+            }
+            first_item = false;
+        }
+        scene.unit = self.unit;
+        for it in items {
+            match it {
+                Item::Unit(..) => {}
+                Item::Param(p) => self.param(&p, &mut scene),
+                Item::Let { name, expr } => {
+                    let r = self.eval(&expr);
+                    let v = self.report(r).unwrap_or(V::Poison);
+                    self.globals.insert(name.0, v);
+                }
+                Item::Fn(f) => {
+                    self.fns.insert(f.name.0.clone(), Rc::new(f));
+                }
+                Item::Part { name, expr } => {
+                    let r = self.eval(&expr);
+                    let Some(v) = self.report(r) else { continue };
+                    match v {
+                        V::Solid(s) => {
+                            if scene.parts.iter().any(|p| p.name == name.0) {
+                                self.diags.push(Diagnostic::warning(format!("duplicate part name \"{}\"", name.0), name.1));
+                            }
+                            scene.parts.push(Part {
+                                name: name.0,
+                                shape: s.shape,
+                                color: s.color.unwrap_or_else(|| builtins::parse_color("steel").unwrap_or([0.5; 4])),
+                                material: s.material.unwrap_or_default(),
+                            });
+                        }
+                        V::Prof(_) => self.diags.push(Diagnostic::error(
+                            "a part must be a solid, but this is a 2D profile; use extrude(...) or revolve(...)",
+                            expr.span,
+                        )),
+                        V::Poison => {}
+                        o => self.diags.push(Diagnostic::error(
+                            format!("a part must be a solid, got {}", type_name(&o)),
+                            expr.span,
+                        )),
+                    }
+                }
+                Item::Drawing(d) => {
+                    if let Some(spec) = self.drawing(&d) {
+                        if !scene.parts.iter().any(|p| p.name == spec.name) {
+                            self.diags.push(Diagnostic::warning(
+                                format!("drawing \"{}\" does not match a part defined above it", spec.name),
+                                d.name.1,
+                            ));
+                        }
+                        scene.drawings.push(spec);
+                    }
+                }
+            }
+        }
+        scene.diagnostics = std::mem::take(&mut self.diags);
+        scene
+    }
+
+    fn param(&mut self, p: &ParamAst, scene: &mut Scene) {
+        let (name, nspan) = &p.name;
+        if scene.params.iter().any(|q| &q.name == name) {
+            self.diags.push(Diagnostic::error(format!("duplicate param `{name}`"), *nspan));
+            return;
+        }
+        let (value, kind) = match &p.lit {
+            Lit::Num(v, u) => {
+                let v = self.conv(*v, *u);
+                if p.choices.is_some() {
+                    self.diags.push(Diagnostic::error("a choice param needs a string default", p.lit_span));
+                    return;
+                }
+                let kind = match &p.range {
+                    Some(r) => {
+                        let (min, max) = (self.conv(r.min.0, r.min.1), self.conv(r.max.0, r.max.1));
+                        let step = r.step.map(|s| self.conv(s.0, s.1));
+                        if min > max {
+                            self.diags.push(Diagnostic::error(format!("`{name}`: range min is above max"), p.lit_span));
+                        } else if v < min - 1e-9 || v > max + 1e-9 {
+                            self.diags.push(Diagnostic::warning(
+                                format!("`{name}` default {} is outside its range {}..{}", fmt_num(v), fmt_num(min), fmt_num(max)),
+                                p.lit_span,
+                            ));
+                        }
+                        if step.is_some_and(|s| s <= 0.0) {
+                            self.diags.push(Diagnostic::error(format!("`{name}`: step must be positive"), p.lit_span));
+                        }
+                        ParamKind::Number { min: Some(min), max: Some(max), step }
+                    }
+                    None => ParamKind::Number { min: None, max: None, step: None },
+                };
+                (Value::Num(v), kind)
+            }
+            Lit::Bool(b) => (Value::Bool(*b), ParamKind::Bool),
+            Lit::Str(s) => match &p.choices {
+                Some(c) => {
+                    if !c.contains(s) {
+                        self.diags.push(Diagnostic::warning(
+                            format!("`{name}` default \"{s}\" is not one of its choices"),
+                            p.lit_span,
+                        ));
+                    }
+                    (Value::Str(s.clone()), ParamKind::Choice(c.clone()))
+                }
+                None => (Value::Str(s.clone()), ParamKind::Text),
+            },
+        };
+        let rv = match &value {
+            Value::Num(n) => V::Num(*n),
+            Value::Bool(b) => V::Bool(*b),
+            Value::Str(s) => V::Str(s.clone()),
+        };
+        self.globals.insert(name.clone(), rv);
+        scene.params.push(Param { name: name.clone(), value, kind, doc: p.doc.clone(), value_span: p.lit_span });
+    }
+
+    fn drawing(&mut self, d: &DrawingAst) -> Option<DrawingSpec> {
+        let mut spec = DrawingSpec {
+            name: d.name.0.clone(),
+            title: d.name.0.clone(),
+            sheet: SheetSize::default(),
+            scale: None,
+            style: DraftStyle::default(),
+            views: Vec::new(),
+            notes: Vec::new(),
+        };
+        for item in &d.items {
+            let r = self.drawing_item(&mut spec, item);
+            self.report(r);
+        }
+        Some(spec)
+    }
+
+    fn eval_str(&mut self, e: &Expr, what: &str) -> R<String> {
+        let v = self.eval(e)?;
+        Ok(as_str(&v, e.span, what)?.to_string())
+    }
+
+    fn drawing_item(&mut self, spec: &mut DrawingSpec, item: &DItem) -> R<()> {
+        match item {
+            DItem::Title(e) => spec.title = self.eval_str(e, "the title")?,
+            DItem::Note(e) => {
+                let s = self.eval_str(e, "a note")?;
+                spec.notes.push(s);
+            }
+            DItem::Sheet((n, s)) => {
+                spec.sheet = match n.as_str() {
+                    "A4" => SheetSize::A4,
+                    "A3" => SheetSize::A3,
+                    "A2" => SheetSize::A2,
+                    "A1" => SheetSize::A1,
+                    "Letter" => SheetSize::Letter,
+                    "Tabloid" => SheetSize::Tabloid,
+                    "ArchC" => SheetSize::ArchC,
+                    "ArchD" => SheetSize::ArchD,
+                    o => return err(*s, format!("unknown sheet `{o}` (A4 A3 A2 A1 Letter Tabloid ArchC ArchD)")),
+                }
+            }
+            DItem::Scale(f) => {
+                if *f <= 0.0 {
+                    return err(Span::default(), "drawing scale must be positive");
+                }
+                spec.scale = Some(*f);
+            }
+            DItem::Style((n, s)) => {
+                spec.style = match n.as_str() {
+                    "mechanical" => DraftStyle::Mechanical,
+                    "architectural" => DraftStyle::Architectural,
+                    o => return err(*s, format!("unknown style `{o}` (mechanical or architectural)")),
+                }
+            }
+            DItem::View { kind: (k, ks), mods } => {
+                let kind = match k.as_str() {
+                    "front" => ViewKind::Front,
+                    "back" => ViewKind::Back,
+                    "left" => ViewKind::Left,
+                    "right" => ViewKind::Right,
+                    "top" | "plan" => ViewKind::Top,
+                    "bottom" => ViewKind::Bottom,
+                    "iso" => ViewKind::Iso,
+                    o => return err(*ks, format!("unknown view `{o}` (front back left right top bottom iso)")),
+                };
+                let mut v = ViewSpec { kind, label: None, scale: None, hidden_lines: false, dims: DimMode::Auto };
+                for m in mods {
+                    match m {
+                        ViewMod::Hidden => v.hidden_lines = true,
+                        ViewMod::NoDims => v.dims = DimMode::None,
+                        ViewMod::Label(e) => v.label = Some(self.eval_str(e, "a view label")?),
+                        ViewMod::Scale(f) => v.scale = Some(*f),
+                    }
+                }
+                spec.views.push(v);
+            }
+            DItem::Section { label, axis: (a, asp), offset } => {
+                let axis = match a.as_str() {
+                    "x" => SectionAxis::X,
+                    "y" => SectionAxis::Y,
+                    "z" => SectionAxis::Z,
+                    o => return err(*asp, format!("section axis must be x, y or z, got `{o}`")),
+                };
+                let off = self.eval_num(offset, "the section offset")?;
+                spec.views.push(ViewSpec {
+                    kind: ViewKind::Section { label: label.0.clone(), axis, offset: off },
+                    label: None,
+                    scale: None,
+                    hidden_lines: false,
+                    dims: DimMode::Auto,
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+fn builtins_lev(a: &str, b: &str) -> usize {
+    // Small edit-distance guard so unrelated names are not suggested.
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    if a.len().abs_diff(b.len()) > 2 {
+        return 99;
+    }
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for i in 1..=a.len() {
+        let mut cur = vec![i];
+        for j in 1..=b.len() {
+            let c = usize::from(a[i - 1] != b[j - 1]);
+            cur.push((prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + c));
+        }
+        prev = cur;
+    }
+    prev[b.len()]
+}
+
+fn binop(op: BinOp, a: V, b: V, span: Span) -> R<V> {
+    use BinOp::*;
+    if matches!(a, V::Poison) || matches!(b, V::Poison) {
+        return Err(Fail::Silent);
+    }
+    let sym = match op {
+        Add => "+",
+        Sub => "-",
+        Mul => "*",
+        Div => "/",
+        Mod => "%",
+        Pow => "^",
+        Inter => "&",
+        Eq => "==",
+        Ne => "!=",
+        Lt => "<",
+        Le => "<=",
+        Gt => ">",
+        Ge => ">=",
+        And => "and",
+        Or => "or",
+    };
+    let bad = |a: &V, b: &V| -> R<V> {
+        err(span, format!("can't apply `{sym}` to {} and {}", type_name(a), type_name(b)))
+    };
+    let num = |x: f64| -> R<V> {
+        if x.is_finite() { Ok(V::Num(x)) } else { err(span, "the result is not a finite number") }
+    };
+    match op {
+        Add => match (&a, &b) {
+            (V::Num(x), V::Num(y)) => num(x + y),
+            (V::Str(x), V::Str(y)) => Ok(V::Str(format!("{x}{y}"))),
+            (V::Str(x), V::Num(y)) => Ok(V::Str(format!("{x}{}", fmt_num(*y)))),
+            (V::Num(x), V::Str(y)) => Ok(V::Str(format!("{}{y}", fmt_num(*x)))),
+            (V::List(x), V::List(y)) => Ok(V::List(x.iter().chain(y.iter()).cloned().collect())),
+            (V::Solid(_), V::Solid(_)) | (V::Prof(_), V::Prof(_)) => combine(vec![a, b], SetOp::Union, span),
+            _ => bad(&a, &b),
+        },
+        Sub => match (&a, &b) {
+            (V::Num(x), V::Num(y)) => num(x - y),
+            (V::Solid(_), V::Solid(_)) | (V::Prof(_), V::Prof(_)) => subtract(a, vec![b], span),
+            _ => bad(&a, &b),
+        },
+        Inter => match (&a, &b) {
+            (V::Solid(_), V::Solid(_)) | (V::Prof(_), V::Prof(_)) => combine(vec![a, b], SetOp::Inter, span),
+            _ => bad(&a, &b),
+        },
+        Mul | Div | Mod | Pow => match (&a, &b) {
+            (V::Num(x), V::Num(y)) => {
+                if matches!(op, Div | Mod) && *y == 0.0 {
+                    return err(span, "division by zero");
+                }
+                num(match op {
+                    Mul => x * y,
+                    Div => x / y,
+                    Mod => x % y,
+                    _ => x.powf(*y),
+                })
+            }
+            _ => bad(&a, &b),
+        },
+        Lt | Le | Gt | Ge => match (&a, &b) {
+            (V::Num(x), V::Num(y)) => Ok(V::Bool(match op {
+                Lt => x < y,
+                Le => x <= y,
+                Gt => x > y,
+                _ => x >= y,
+            })),
+            _ => bad(&a, &b),
+        },
+        Eq | Ne => {
+            let same = match (&a, &b) {
+                (V::Num(x), V::Num(y)) => (x - y).abs() < 1e-12,
+                (V::Bool(x), V::Bool(y)) => x == y,
+                (V::Str(x), V::Str(y)) => x == y,
+                _ => return bad(&a, &b),
+            };
+            Ok(V::Bool(same == (op == Eq)))
+        }
+        And | Or => unreachable_logic(span),
+    }
+}
+
+fn unreachable_logic(span: Span) -> R<V> {
+    err(span, "internal error: logic operator reached binop")
+}

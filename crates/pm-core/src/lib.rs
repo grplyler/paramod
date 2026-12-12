@@ -1,0 +1,19 @@
+//! Shared types every paramod crate codes against. Geometry IR is f64 (glam D* types), meshes are f32.
+//! Conventions: right-handed, Z up, angles in degrees at the language surface and radians in the IR.
+pub use glam;
+
+pub mod diag;
+pub mod draft;
+pub mod mesh;
+pub mod param;
+pub mod scene;
+pub mod shape;
+pub mod sketch;
+
+pub use diag::{Diagnostic, Severity, Span};
+pub use draft::{DimMode, DraftStyle, DrawingSpec, SectionAxis, SheetSize, ViewGeom, ViewKind, ViewSpec};
+pub use mesh::{Aabb, Backend, Mesh, PartMesh};
+pub use param::{Param, ParamKind, Value};
+pub use scene::{Material, Part, Scene, Unit};
+pub use shape::{Path2, Profile, Seg2, Shape};
+pub use sketch::{Constraint, Entity, Sketch, Solution};

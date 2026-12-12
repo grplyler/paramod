@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Paramod screenshots</title>
+<meta name="claude:search" content="A gallery of key screenshots from Paramod, a parametric CAD desktop app written in Rust with gpui and wgpu. It shows the app window, shaded renders of the six example models, and generated mechanical and architectural drawing sheets. Click any picture to see it larger. Laid out like a drawing sheet with a title block header.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Sans+Condensed:wght@500;600&display=swap" rel="stylesheet">
+<style>
+/* Layout idea: one drawing-sheet column. Title block on top, then three bands (app, renders, sheets) of framed figures with title-block style captions. */
+:root {
+  --paper: #f3f5f7;
+  --panel: #ffffff;
+  --ink: #16202b;
+  --muted: #5b6876;
+  --line: #c5ccd4;
+  --accent: #1f5fae;
+  --display: "IBM Plex Sans Condensed", "Arial Narrow", "Helvetica Neue", sans-serif;
+  --body: "IBM Plex Sans", "Helvetica Neue", Arial, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --paper: #14181d;
+    --panel: #1c2128;
+    --ink: #e3e8ee;
+    --muted: #96a2af;
+    --line: #333c47;
+    --accent: #7fb2f0;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --paper: #14181d;
+  --panel: #1c2128;
+  --ink: #e3e8ee;
+  --muted: #96a2af;
+  --line: #333c47;
+  --accent: #7fb2f0;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--body);
+  font-size: 16px;
+  line-height: 1.5;
+}
+.sheet {
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 28px 20px 64px;
+  display: flex;
+  flex-direction: column;
+  gap: 44px;
+}
+/* Title block */
+.titleblock {
+  display: grid;
+  grid-template-columns: minmax(0, 2.4fr) repeat(3, minmax(0, 1fr));
+  border: 1.5px solid var(--ink);
+  background: var(--panel);
+}
+.titleblock > div {
+  padding: 10px 14px 12px;
+  border-left: 1px solid var(--ink);
+  min-width: 0;
+}
+.titleblock > div:first-child { border-left: 0; }
+.field {
+  display: block;
+  font-family: var(--mono);
+  font-size: 12px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+h1 {
+  margin: 6px 0 0;
+  font-family: var(--display);
+  font-weight: 600;
+  font-size: 30px;
+  line-height: 1.15;
+  text-wrap: balance;
+}
+.value {
+  display: block;
+  margin-top: 4px;
+  font-size: 15px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.lede {
+  margin: 14px 0 0;
+  max-width: 68ch;
+  color: var(--muted);
+}
+section { display: flex; flex-direction: column; gap: 18px; }
+h2 {
+  margin: 0;
+  font-family: var(--display);
+  font-weight: 600;
+  font-size: 22px;
+  line-height: 1.2;
+  text-wrap: balance;
+  padding-bottom: 8px;
+  border-bottom: 1.5px solid var(--ink);
+}
+.note { margin: 0; max-width: 68ch; color: var(--muted); }
+.grid { display: grid; gap: 20px; }
+.grid.two { grid-template-columns: repeat(auto-fit, minmax(min(100%, 460px), 1fr)); }
+.grid.three { grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); }
+figure {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  min-width: 0;
+}
+figure button {
+  all: unset;
+  display: block;
+  cursor: zoom-in;
+  line-height: 0;
+  background: #ffffff;
+}
+figure button:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+figure img { display: block; width: 100%; max-width: 100%; height: auto; }
+figcaption {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 14px 12px;
+  border-top: 1px solid var(--line);
+}
+figcaption strong { font-weight: 600; font-size: 15px; }
+figcaption span { font-size: 14px; color: var(--muted); }
+figcaption code {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--accent);
+  overflow-wrap: anywhere;
+}
+footer {
+  font-size: 14px;
+  color: var(--muted);
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+}
+footer code { font-family: var(--mono); font-size: 13px; color: var(--ink); }
+dialog {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  max-width: 96vw;
+  max-height: 94vh;
+}
+dialog::backdrop { background: rgba(10, 14, 18, 0.82); }
+dialog img {
+  display: block;
+  max-width: 96vw;
+  max-height: 88vh;
+  background: #ffffff;
+}
+dialog form { display: flex; justify-content: flex-end; margin-bottom: 8px; }
+dialog button {
+  font: 500 14px var(--body);
+  color: #ffffff;
+  background: #2a3440;
+  border: 1px solid #55616e;
+  padding: 6px 14px;
+  cursor: pointer;
+}
+dialog button:focus-visible { outline: 3px solid #7fb2f0; outline-offset: 2px; }
+@media (max-width: 720px) {
+  .titleblock { grid-template-columns: 1fr 1fr 1fr; }
+  .titleblock > div:first-child { grid-column: 1 / -1; border-bottom: 1px solid var(--ink); }
+  .titleblock > div:nth-child(2) { border-left: 0; }
+  h1 { font-size: 25px; }
+}
+</style>
+</head>
+<body>
+<main class="sheet">
+
+  <header>
+    <div class="titleblock">
+      <div>
+        <h1>Paramod screenshots</h1>
+      </div>
+      <div><span class="field">Project</span><span class="value">paramod</span></div>
+      <div><span class="field">Date</span><span class="value">2026-12-12</span></div>
+      <div><span class="field">Figures</span><span class="value">14</span></div>
+    </div>
+    <p class="lede">Key pictures from the first full build of Paramod, a parametric CAD app written in Rust on gpui and wgpu. Models are written in the Pmod language, built as exact B-rep where possible, and exported as STEP, renders and drawing sheets. Click any picture to see it larger.</p>
+  </header>
+
+  <section aria-labelledby="h-app">
+    <h2 id="h-app">The app</h2>
+    <p class="note">Window captures from the app's self-test run, which drives the real window with synthetic input. The chat reply in three of them comes from a local stand-in server used by that test, not from the live Claude API.</p>
+    <div class="grid two">
+      <figure>
+        <button type="button" data-zoom="screenshots/app-housing.png" aria-label="Enlarge: main window with the bearing housing"><img src="screenshots/app-housing.png" width="1440" height="932" alt="Paramod window: parts and parameter sliders on the left, a shaded bearing housing in the 3D view, Pmod source in the bottom drawer, chat panel on the right."></button>
+        <figcaption>
+          <strong>Main window, dark backdrop</strong>
+          <span>Parts and parameters on the left, 3D view, code drawer, chat panel. Opened with <code>./run.sh examples/housing.pmod</code>.</span>
+          <code>screenshots/app-housing.png</code>
+        </figcaption>
+      </figure>
+      <figure>
+        <button type="button" data-zoom="screenshots/app-light.png" aria-label="Enlarge: light backdrop with the drawing block in the editor"><img src="screenshots/app-light.png" width="1440" height="932" alt="Paramod window with a light viewport backdrop. The housing has six bolt holes and a second plug part. The code drawer shows the drawing block of the model."></button>
+        <figcaption>
+          <strong>Light backdrop, drawing block in the editor</strong>
+          <span>After a parameter change to six bolts and a code edit that added a second part.</span>
+          <code>screenshots/app-light.png</code>
+        </figcaption>
+      </figure>
+      <figure>
+        <button type="button" data-zoom="screenshots/app-drawings-chat.png" aria-label="Enlarge: Drawings tab and chat tool call"><img src="screenshots/app-drawings-chat.png" width="1440" height="932" alt="Paramod window with the Drawings tab open showing the housing drawing sheet, and the chat panel showing a set_params tool call that set the bolt count to 6."></button>
+        <figcaption>
+          <strong>Drawings tab and a chat tool call</strong>
+          <span>The sheet re-renders when the model changes. The chat used the <code>set_params</code> tool to change the bolt count.</span>
+          <code>screenshots/app-drawings-chat.png</code>
+        </figcaption>
+      </figure>
+      <figure>
+        <button type="button" data-zoom="screenshots/app-problems.png" aria-label="Enlarge: Problems tab with a syntax error"><img src="screenshots/app-problems.png" width="1440" height="932" alt="Paramod window with the Problems tab listing one syntax error at line 36, while the last good model stays in the 3D view."></button>
+        <figcaption>
+          <strong>Problems tab with a syntax error</strong>
+          <span>The last good geometry stays on screen while the source has an error.</span>
+          <code>screenshots/app-problems.png</code>
+        </figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section aria-labelledby="h-renders">
+    <h2 id="h-renders">Renders of the six examples</h2>
+    <p class="note">Written by <code style="font-family:var(--mono);font-size:13px">pm build examples/&lt;name&gt;.pmod --png</code> with the offscreen wgpu renderer: studio lighting, soft ground shadow, ambient occlusion and stroked feature edges.</p>
+    <div class="grid three">
+      <figure>
+        <button type="button" data-zoom="screenshots/render-housing.png" aria-label="Enlarge: bearing housing render"><img src="screenshots/render-housing.png" width="1200" height="900" alt="Shaded render of a round flanged bearing housing in grey metal."></button>
+        <figcaption><strong>Flanged bearing housing</strong><span>Exact B-rep, metal.</span><code>screenshots/render-housing.png</code></figcaption>
+      </figure>
+      <figure>
+        <button type="button" data-zoom="screenshots/render-enclosure.png" aria-label="Enlarge: enclosure render"><img src="screenshots/render-enclosure.png" width="1200" height="900" alt="Shaded render of a blue rounded enclosure with vent slots, corner posts and a lid floating above it."></button>
+        <figcaption><strong>Enclosure with lid</strong><span>Fillet and shell, built by the SDF mesher.</span><code>screenshots/render-enclosure.png</code></figcaption>
+      </figure>
+      <figure>
+        <button type="button" data-zoom="screenshots/render-gear.png" aria-label="Enlarge: gear render"><img src="screenshots/render-gear.png" width="1200" height="900" alt="Shaded render of a brass coloured spur gear with lightening holes and a keyed bore."></button>
+        <figcaption><strong>Gear</strong><span>Exact B-rep from an extruded tooth profile.</span><code>screenshots/render-gear.png</code></figcaption>
+      </figure>
+      <figure>
+        <button type="button" data-zoom="screenshots/render-bracket.png" aria-label="Enlarge: bracket render"><img src="screenshots/render-bracket.png" width="1200" height="900" alt="Shaded render of a flat metal plate with rounded corners and four holes in a row."></button>
+        <figcaption><strong>Mounting bracket</strong><span>Exact B-rep, metal.</span><code>screenshots/render-bracket.png</code></figcaption>
+      </figure>
+      <figure>
+        <button type="button" data-zoom="screenshots/render-wall.png" aria-label="Enlarge: panel wall render"><img src="screenshots/render-wall.png" width="1200" height="900" alt="Shaded render of a white wall with six recessed panels, a crown and a baseboard."></button>
+        <figcaption><strong>Recessed-panel wall</strong><span>Architectural model in inches.</span><code>screenshots/render-wall.png</code></figcaption>
+      </figure>
+      <figure>
+        <button type="button" data-zoom="screenshots/render-pavilion.png" aria-label="Enlarge: pavilion render"><img src="screenshots/render-pavilion.png" width="1200" height="900" alt="Shaded render of a small pavilion: a slab, round columns and a pitched roof."></button>
+        <figcaption><strong>Garden pavilion</strong><span>Architectural model in feet.</span><code>screenshots/render-pavilion.png</code></figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section aria-labelledby="h-sheets">
+    <h2 id="h-sheets">Drawing sheets</h2>
+    <p class="note">Generated from each model's <code style="font-family:var(--mono);font-size:13px">drawing</code> block: hidden-line views, sections, automatic dimensions and a title block. The app and CLI write these as vector PDF and SVG; the pictures here are rasterised copies.</p>
+    <div class="grid two">
+      <figure>
+        <button type="button" data-zoom="screenshots/sheet-bracket.png" aria-label="Enlarge: bracket drawing sheet"><img src="screenshots/sheet-bracket.png" width="1800" height="1273" alt="Mechanical drawing of the mounting bracket: top view with hole positions and radius callouts, front view, section A-A with hatching, and an isometric view."></button>
+        <figcaption><strong>Mounting bracket, mechanical, A3 at 2:1</strong><span>Hole positions on the top view, <code>4× R6</code> and <code>4× Ø6</code> callouts, section A-A.</span><code>screenshots/sheet-bracket.png</code></figcaption>
+      </figure>
+      <figure>
+        <button type="button" data-zoom="screenshots/sheet-housing.png" aria-label="Enlarge: housing drawing sheet"><img src="screenshots/sheet-housing.png" width="1800" height="1273" alt="Mechanical drawing of the bearing housing: top view with bolt circle and diameter callouts, front view, isometric view and a hatched section A-A."></button>
+        <figcaption><strong>Flanged bearing housing, mechanical, A3</strong><span>Bolt-hole positions, diameter callouts for each bore, hatched section with a dimension chain.</span><code>screenshots/sheet-housing.png</code></figcaption>
+      </figure>
+      <figure>
+        <button type="button" data-zoom="screenshots/sheet-wall.png" aria-label="Enlarge: wall drawing sheet"><img src="screenshots/sheet-wall.png" width="1800" height="1200" alt="Architectural drawing of the panel wall: plan, front elevation with tick dimension chains in feet and inches, side elevation and section A-A."></button>
+        <figcaption><strong>Recessed-panel wall, architectural, 1 1/2" = 1'-0"</strong><span>Tick-terminated chains in feet and inches, overall dimension on the outer tier.</span><code>screenshots/sheet-wall.png</code></figcaption>
+      </figure>
+      <figure>
+        <button type="button" data-zoom="screenshots/sheet-pavilion.png" aria-label="Enlarge: pavilion drawing sheet"><img src="screenshots/sheet-pavilion.png" width="1800" height="1200" alt="Architectural drawing of the pavilion: plan, front elevation and side elevation with feet and inches dimensions."></button>
+        <figcaption><strong>Garden pavilion, architectural, 1/2" = 1'-0"</strong><span>Shown as it stands: some awkward small dimensions and unused space on the right remain.</span><code>screenshots/sheet-pavilion.png</code></figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <footer>
+    Source page: <code>docs/screenshots.html</code>, pictures in <code>docs/screenshots/</code>. Renders and sheets were rebuilt from <code>examples/</code> on 2026-12-12; app captures come from <code>./run.sh selftest</code>.
+  </footer>
+</main>
+
+<dialog id="viewer" aria-label="Larger picture">
+  <form method="dialog"><button type="submit">Close</button></form>
+  <div id="viewer-slot"></div>
+</dialog>
+
+<script>
+(function () {
+  var dlg = document.getElementById('viewer');
+  var slot = document.getElementById('viewer-slot');
+  if (!dlg || !slot || typeof dlg.showModal !== 'function') return;
+  document.querySelectorAll('button[data-zoom]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var thumb = b.querySelector('img');
+      var big = document.createElement('img');
+      big.src = b.getAttribute('data-zoom');
+      big.alt = thumb ? thumb.alt : '';
+      slot.replaceChildren(big);
+      dlg.showModal();
+    });
+  });
+  dlg.addEventListener('click', function (e) {
+    if (e.target === dlg) dlg.close();
+  });
+})();
+</script>
+</body>
+</html>

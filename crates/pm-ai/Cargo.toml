@@ -1,0 +1,16 @@
+[package]
+name = "pm-ai"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+pm-core.workspace = true
+pm-engine.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+pm-lang.workspace = true
+ureq = "3"
+base64 = "0.22"
+toml = "0.8"

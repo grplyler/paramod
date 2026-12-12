@@ -1,0 +1,20 @@
+[package]
+name = "pm-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+pm-core.workspace = true
+pm-engine.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+rmcp = { version = "3", default-features = false, features = ["server", "macros", "base64", "transport-io", "transport-streamable-http-server"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "macros", "io-std", "io-util"] }
+tokio-util = "0.7"
+axum = "0.8"
+base64 = "0.22"
+
+[dev-dependencies]
+rmcp = { version = "3", default-features = false, features = ["server", "client", "macros", "base64", "transport-io", "transport-streamable-http-server"] }

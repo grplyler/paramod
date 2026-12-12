@@ -1,0 +1,1252 @@
+//! `paramod --selftest <outdir> [model.pmod]`: drives the real window through gpui's own event
+//! pipeline (`Window::dispatch_event` with synthetic mouse, scroll, pinch and key events, the same
+//! path OS input takes after the platform layer), checks the resulting state, and saves
+//! screenshots of the paramod window only (`screencapture -l <window id>`). Writes
+//! `<outdir>/selftest.log` and exits non-zero when a check fails.
+//!
+//! Not covered: native open/save/export file dialogs (`prompt_for_paths` and friends open a macOS
+//! panel); the same code paths past the dialog (`export_to`, `Request::Open/Save`) are called
+//! directly instead.
+use super::*;
+use gpui::{
+    AnyWindowHandle, AsyncApp, Keystroke, Modifiers, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    PinchEvent, PlatformInput, ScrollDelta, ScrollEvent, TouchPhase, point,
+};
+use std::io::Write;
+use std::process::Command;
+
+const WINID_SRC: &str = include_str!("../../tools/winid.swift");
+
+/// Compile the window-id helper (once per out dir) and copy the model to work on.
+pub fn prepare(out: &std::path::Path, model: Option<&str>) -> (Option<PathBuf>, Option<PathBuf>) {
+    let _ = std::fs::create_dir_all(out);
+    start_fake_api();
+    let src = out.join("winid.swift");
+    let bin = out.join("winid");
+    let _ = std::fs::write(&src, WINID_SRC);
+    let helper = if bin.exists()
+        || Command::new("swiftc")
+            .arg("-O")
+            .arg(&src)
+            .arg("-o")
+            .arg(&bin)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    {
+        Some(bin)
+    } else {
+        None
+    };
+    let work = model.and_then(|m| {
+        let dst = out.join("work.pmod");
+        std::fs::copy(m, &dst).ok().map(|_| dst)
+    });
+    (helper, work)
+}
+
+struct Drv {
+    cx: AsyncApp,
+    win: AnyWindowHandle,
+    ws: Entity<Workspace>,
+    out: PathBuf,
+    helper: Option<PathBuf>,
+    pass: usize,
+    fail: usize,
+    log: std::fs::File,
+}
+
+type Pt = (f32, f32);
+
+fn p(x: f32, y: f32) -> gpui::Point<Pixels> {
+    point(px(x), px(y))
+}
+
+impl Drv {
+    fn say(&mut self, line: String) {
+        println!("{line}");
+        let _ = writeln!(self.log, "{line}");
+    }
+
+    fn check(&mut self, name: &str, ok: bool, detail: impl std::fmt::Display) {
+        if ok {
+            self.pass += 1;
+        } else {
+            self.fail += 1;
+        }
+        self.say(format!(
+            "{} {name}: {detail}",
+            if ok { "PASS" } else { "FAIL" }
+        ));
+    }
+
+    fn note(&mut self, name: &str, detail: impl std::fmt::Display) {
+        self.say(format!("NOTE {name}: {detail}"));
+    }
+
+    async fn sleep(&self, ms: u64) {
+        self.cx
+            .background_executor()
+            .timer(Duration::from_millis(ms))
+            .await;
+    }
+
+    fn dispatch(&self, ev: PlatformInput) {
+        let win = self.win;
+        self.cx.update(|cx| {
+            let _ = win.update(cx, |_, w, cx| {
+                w.dispatch_event(ev, cx);
+            });
+        });
+    }
+
+    fn read<R>(&self, f: impl FnOnce(&Workspace, &App) -> R) -> R {
+        let ws = self.ws.clone();
+        self.cx.update(|cx| f(ws.read(cx), cx))
+    }
+
+    fn act<R>(
+        &self,
+        f: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) -> R,
+    ) -> Option<R> {
+        let (ws, win) = (self.ws.clone(), self.win);
+        self.cx.update(|cx| {
+            win.update(cx, |_, w, cx| ws.update(cx, |ws, cx| f(ws, w, cx)))
+                .ok()
+        })
+    }
+
+    /// Poll until `f` holds (or `ms` elapse).
+    async fn until(&self, ms: u64, f: impl Fn(&Workspace, &App) -> bool) -> bool {
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_millis(ms) {
+            if self.read(|w, cx| f(w, cx)) {
+                return true;
+            }
+            self.sleep(40).await;
+        }
+        false
+    }
+
+    async fn idle(&self) -> bool {
+        self.sleep(120).await;
+        self.until(20_000, |w, _| {
+            !w.busy && w.inflight.is_none() && !w.pending_edit
+        })
+        .await
+    }
+
+    // ---- synthetic input ---------------------------------------------------------------------
+
+    async fn mv(&self, (x, y): Pt, held: bool) {
+        self.dispatch(PlatformInput::MouseMove(MouseMoveEvent {
+            position: p(x, y),
+            pressed_button: held.then_some(MouseButton::Left),
+            modifiers: Modifiers::default(),
+        }));
+        self.sleep(25).await;
+    }
+
+    async fn down(&self, (x, y): Pt, button: MouseButton, mods: Modifiers) {
+        self.dispatch(PlatformInput::MouseDown(MouseDownEvent {
+            button,
+            position: p(x, y),
+            modifiers: mods,
+            click_count: 1,
+            first_mouse: false,
+        }));
+        self.sleep(25).await;
+    }
+
+    async fn up(&self, (x, y): Pt, button: MouseButton, mods: Modifiers) {
+        self.dispatch(PlatformInput::MouseUp(MouseUpEvent {
+            button,
+            position: p(x, y),
+            modifiers: mods,
+            click_count: 1,
+        }));
+        self.sleep(25).await;
+    }
+
+    async fn click(&self, at: Pt) {
+        self.mv(at, false).await;
+        self.down(at, MouseButton::Left, Modifiers::default()).await;
+        self.up(at, MouseButton::Left, Modifiers::default()).await;
+        self.sleep(60).await;
+    }
+
+    /// Press at `from`, move through `steps` intermediate points with the button held, release at `to`.
+    async fn drag(&self, from: Pt, to: Pt, steps: usize, button: MouseButton, mods: Modifiers) {
+        self.mv(from, false).await;
+        self.down(from, button, mods).await;
+        for i in 1..=steps {
+            let t = i as f32 / steps as f32;
+            let at = (from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
+            self.dispatch(PlatformInput::MouseMove(MouseMoveEvent {
+                position: p(at.0, at.1),
+                pressed_button: Some(button),
+                modifiers: mods,
+            }));
+            self.sleep(30).await;
+        }
+        self.up(to, button, mods).await;
+        self.sleep(80).await;
+    }
+
+    fn scroll(&self, at: Pt, delta: ScrollDelta, mods: Modifiers) {
+        self.dispatch(PlatformInput::Scroll(ScrollEvent {
+            position: p(at.0, at.1),
+            delta,
+            modifiers: mods,
+            touch_phase: TouchPhase::Moved,
+            ..Default::default()
+        }));
+    }
+
+    async fn key(&self, keys: &str) {
+        let (win, os) = (self.win, self.cx.update(|cx| cx.platform_info().os));
+        for k in keys.split_whitespace() {
+            let ks =
+                Keystroke::parse_with_os(k, os).unwrap_or_else(|_| panic!("bad keystroke {k}"));
+            self.cx.update(|cx| {
+                let _ = win.update(cx, |_, w, cx| w.dispatch_keystroke(ks, cx));
+            });
+            self.sleep(15).await;
+        }
+    }
+
+    async fn type_text(&self, text: &str) {
+        let (win, os) = (self.win, self.cx.update(|cx| cx.platform_info().os));
+        for ch in text.chars() {
+            let ks = if ch == '\n' {
+                Keystroke::parse_with_os("enter", os).unwrap()
+            } else {
+                Keystroke {
+                    modifiers: Modifiers::default(),
+                    key: ch.to_string(),
+                    key_char: Some(ch.to_string()),
+                }
+            };
+            self.cx.update(|cx| {
+                let _ = win.update(cx, |_, w, cx| w.dispatch_keystroke(ks, cx));
+            });
+            self.sleep(8).await;
+        }
+    }
+
+    async fn shot(&mut self, name: &str) {
+        self.sleep(500).await;
+        let path = self.out.join(format!("{name}.png"));
+        let Some(h) = self.helper.clone() else { return };
+        let wid = Command::new(h)
+            .arg(std::process::id().to_string())
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        if wid.is_empty() {
+            self.note("screenshot", format!("{name}: no window id"));
+            return;
+        }
+        let ok = Command::new("screencapture")
+            .args(["-x", "-o", &format!("-l{wid}")])
+            .arg(&path)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        self.note(
+            "screenshot",
+            format!(
+                "{} {}",
+                path.display(),
+                if ok { "" } else { "(screencapture failed)" }
+            ),
+        );
+    }
+
+    // ---- state probes --------------------------------------------------------------------------
+
+    fn param(&self, name: &str) -> Option<Value> {
+        self.read(|w, _| {
+            w.snap
+                .params
+                .iter()
+                .find(|p| p.name == name)
+                .map(|p| p.value.clone())
+        })
+    }
+    fn size(&self) -> [f64; 3] {
+        self.read(|w, _| {
+            let s = &w.snap.summary;
+            [0, 1, 2].map(|i| (s.bounds_max[i] - s.bounds_min[i]) as f64)
+        })
+    }
+    fn want(&self, section: &str) -> bool {
+        std::env::var("PM_SELFTEST_ONLY")
+            .map(|v| v.split(',').any(|x| x == section))
+            .unwrap_or(true)
+    }
+    fn rev(&self) -> u64 {
+        self.read(|w, _| w.snap.revision)
+    }
+    fn tris(&self) -> usize {
+        self.read(|w, _| w.snap.meshes.iter().map(|m| m.mesh.indices.len() / 3).sum())
+    }
+    fn view(&self) -> (pm_render::Camera, Bounds<Pixels>, Option<usize>, (u32, u32)) {
+        self.read(|w, cx| w.viewport.read(cx).probe())
+    }
+}
+
+fn centre(b: Bounds<Pixels>) -> Pt {
+    (
+        f32::from(b.origin.x) + f32::from(b.size.width) / 2.,
+        f32::from(b.origin.y) + f32::from(b.size.height) / 2.,
+    )
+}
+
+fn num_of(v: Option<Value>) -> f64 {
+    v.as_ref().map(num).unwrap_or(f64::NAN)
+}
+
+pub fn spawn(
+    win: AnyWindowHandle,
+    ws: Entity<Workspace>,
+    out: PathBuf,
+    helper: Option<PathBuf>,
+    cx: &mut App,
+) {
+    let log = std::fs::File::create(out.join("selftest.log")).expect("selftest log");
+    cx.spawn(async move |cx| {
+        let mut d = Drv {
+            cx: cx.clone(),
+            win,
+            ws,
+            out,
+            helper,
+            pass: 0,
+            fail: 0,
+            log,
+        };
+        script(&mut d).await;
+        let line = format!("selftest: {} passed, {} failed", d.pass, d.fail);
+        d.say(line);
+        let code = if d.fail == 0 { 0 } else { 1 };
+        std::process::exit(code);
+    })
+    .detach();
+}
+
+const SHIFT: Modifiers = Modifiers {
+    control: false,
+    alt: false,
+    shift: true,
+    platform: false,
+    function: false,
+};
+const CTRL: Modifiers = Modifiers {
+    control: true,
+    alt: false,
+    shift: false,
+    platform: false,
+    function: false,
+};
+const NONE: Modifiers = Modifiers {
+    control: false,
+    alt: false,
+    shift: false,
+    platform: false,
+    function: false,
+};
+
+// Toolbar and strip positions (window coordinates, 1440x900 content): read off the screenshots.
+const TB_Y: f32 = 18.;
+const TAB_Y: f32 = 609.;
+// Bool and choice param controls on the controls test model (see 20-controls.png).
+const TOGGLE_X: f32 = 27.;
+const TOGGLE_Y: f32 = 227.;
+const SELECT_X: f32 = 100.;
+const SELECT_Y: f32 = 282.;
+
+async fn script(d: &mut Drv) {
+    if true {
+        // ---- startup ----
+        let ready = d
+            .until(60_000, |w, cx| {
+                !w.snap.parts.is_empty() && w.viewport.read(cx).probe().3 != (0, 0)
+            })
+            .await;
+        d.check(
+            "startup: model built and first frame painted",
+            ready,
+            format!(
+                "parts={} tris={} rev={}",
+                d.read(|w, _| w.snap.parts.len()),
+                d.tris(),
+                d.rev()
+            ),
+        );
+        d.idle().await;
+        d.shot("01-open").await;
+        let mcp = d.read(|w, _| w.mcp_url.clone());
+        d.check(
+            "startup: MCP server started",
+            mcp.is_ok(),
+            format!("{mcp:?}"),
+        );
+    }
+    if d.want("params") {
+        // ---- param sliders: real drag across the track ----
+        let b = d.read(|w, _| w.slider_bounds.get("flange").map(|c| c.get()));
+        if let Some(b) = b {
+            let (rev0, s0) = (d.rev(), d.size());
+            let y = centre(b).1;
+            let (x0, w) = (f32::from(b.origin.x), f32::from(b.size.width));
+            d.drag(
+                (x0 + w * 0.30, y),
+                (x0 + w * 0.80, y),
+                12,
+                MouseButton::Left,
+                NONE,
+            )
+            .await;
+            d.idle().await;
+            let (v, s1, rev1) = (num_of(d.param("flange")), d.size(), d.rev());
+            // flange is [80..160]: 0.8 of the way = 144 (slider uses the declared range)
+            d.check(
+                "slider drag: value follows the thumb",
+                (v - 144.0).abs() < 2.5,
+                format!("flange={v} (expected ~144)"),
+            );
+            d.check(
+                "slider drag: model rebuilt (bounds follow)",
+                (s1[0] - v).abs() < 0.6 && (s1[0] - s0[0]).abs() > 5.0,
+                format!("x size {:.1} -> {:.1}", s0[0], s1[0]),
+            );
+            d.check(
+                "slider drag: live updates while dragging",
+                rev1 >= rev0 + 2,
+                format!("revision {rev0} -> {rev1}"),
+            );
+            d.shot("02-slider").await;
+            // click on the track jumps the value
+            d.click((x0 + w * 0.5, y)).await;
+            d.idle().await;
+            let v2 = num_of(d.param("flange"));
+            d.check(
+                "slider click: jumps to the clicked position",
+                (v2 - 120.0).abs() < 2.5,
+                format!("flange={v2} (expected ~120)"),
+            );
+            // text field
+            let fb = d.read(|w, _| w.slider_bounds.get("height").map(|c| c.get()));
+            if let Some(fb) = fb {
+                let at = (f32::from(fb.right()) + 8. + 32., centre(fb).1);
+                d.click(at).await;
+                d.key("cmd-a").await;
+                d.type_text("52").await;
+                d.key("enter").await;
+                d.idle().await;
+                let h = num_of(d.param("height"));
+                d.check(
+                    "param text field: type 52 + Enter",
+                    (h - 52.0).abs() < 0.01 && (d.size()[2] - 52.0).abs() < 0.6,
+                    format!("height={h} z size={:.1}", d.size()[2]),
+                );
+                // invalid input is rejected with a log line, not applied
+                d.click(at).await;
+                d.key("cmd-a").await;
+                d.type_text("abc").await;
+                d.key("enter").await;
+                d.sleep(300).await;
+                let warned = d.read(|w, _| {
+                    w.log
+                        .iter()
+                        .any(|l| l.level == LogLevel::Warn && l.text.contains("not a number"))
+                });
+                d.check(
+                    "param text field: junk input rejected with a warning",
+                    warned && (num_of(d.param("height")) - 52.0).abs() < 0.01,
+                    "console warns, value unchanged",
+                );
+            }
+        } else {
+            d.check(
+                "slider: found flange slider",
+                false,
+                "no slider bounds recorded",
+            );
+        }
+    }
+    if d.want("chat") {
+        // ---- chat panel (real agent loop against the fake Messages API) ----
+        let bolts0 = num_of(d.param("bolts"));
+        d.click((1200., 822.)).await;
+        d.type_text("set the bolt count to 6").await;
+        d.sleep(200).await;
+        d.shot("18-chat-typed").await;
+        d.key("enter").await;
+        let done = d
+            .until(30_000, |w, cx| {
+                let c = w.chat.read(cx);
+                !c.is_running() && c.probe().iter().any(|i| i.starts_with("A:"))
+            })
+            .await;
+        let items = d.read(|w, cx| w.chat.read(cx).probe());
+        d.check(
+            "chat: message sent, tool chip and streamed reply shown",
+            done && items.iter().any(|i| i == "T:set_params:ok")
+                && items.iter().any(|i| i == "A:Set the bolt count to 6."),
+            format!("{items:?}"),
+        );
+        d.idle().await;
+        let bolts1 = num_of(d.param("bolts"));
+        d.check(
+            "chat: the agent's tool call changed the model and the UI followed",
+            bolts1 == 6.0 && bolts0 != 6.0,
+            format!("bolts {bolts0} -> {bolts1}"),
+        );
+        d.sleep(500).await;
+        d.shot("19-chat-reply").await;
+    }
+    if d.want("code") {
+        // ---- code editor ----
+        let parts0 = d.read(|w, _| w.snap.parts.len());
+        d.click((900., 800.)).await;
+        d.key("cmd-down").await;
+        d.type_text("\npart \"plug\" = cyl(d = 20, h = 60)\n").await;
+        let seen = d
+            .until(15_000, |w, _| w.snap.parts.len() > parts0 && !w.busy)
+            .await;
+        d.check(
+            "code edit: typing adds a part after the debounce",
+            seen,
+            format!("parts {} -> {}", parts0, d.read(|w, _| w.snap.parts.len())),
+        );
+        d.check(
+            "code edit: source reached the engine",
+            d.read(|w, _| w.snap.source.contains("plug")),
+            "snapshot source contains the typed line",
+        );
+        d.shot("03-code-edit").await;
+        d.type_text("let broken = (").await;
+        let errs = d
+            .until(15_000, |w, _| {
+                w.snap
+                    .diagnostics
+                    .iter()
+                    .any(|x| x.severity == Severity::Error)
+            })
+            .await;
+        d.check(
+            "code edit: syntax error produces a diagnostic",
+            errs,
+            format!("{} diagnostics", d.read(|w, _| w.snap.diagnostics.len())),
+        );
+        d.check(
+            "code edit: last good geometry kept on error",
+            d.tris() > 0 && d.read(|w, _| !w.snap.parts.is_empty()),
+            format!("tris={}", d.tris()),
+        );
+        d.click((380., TAB_Y)).await;
+        d.shot("04-problems").await;
+        // diagnostic row -> jump to line
+        d.click((700., 641.)).await;
+        let jumped = d.read(|w, cx| (w.drawer_tab, w.editor.read(cx).cursor_line()));
+        let want = d.read(|w, _| w.snap.diagnostics.first().map(|x| x.line as usize));
+        d.check(
+            "problems: clicking a diagnostic jumps to its line in the Code tab",
+            jumped.0 == 0 && Some(jumped.1) == want,
+            format!(
+                "tab={} cursor line={} diagnostic line={:?}",
+                jumped.0, jumped.1, want
+            ),
+        );
+        // remove the broken text: DocEnd, 14 backspaces
+        d.key("cmd-down").await;
+        for _ in 0..14 {
+            d.key("backspace").await;
+        }
+        let fixed = d
+            .until(15_000, |w, _| {
+                !w.busy
+                    && !w.pending_edit
+                    && !w
+                        .snap
+                        .diagnostics
+                        .iter()
+                        .any(|x| x.severity == Severity::Error)
+            })
+            .await;
+        d.check(
+            "code edit: fixing the text clears the error",
+            fixed,
+            "no error diagnostics",
+        );
+        d.idle().await;
+    }
+    if d.want("viewport") {
+        // ---- viewport ----
+        d.click((1190., TB_Y)).await; // Front
+        d.idle().await;
+        d.click((1319., TB_Y)).await; // Fit
+        d.sleep(500).await;
+        let (cam, area, _, _) = d.view();
+        let c = centre(area);
+        d.check(
+            "viewport: Front preset",
+            cam.pitch.abs() < 0.05 && cam.yaw.abs() < 0.05,
+            format!("yaw={:.2} pitch={:.2}", cam.yaw, cam.pitch),
+        );
+        d.click((1145., TB_Y)).await; // Iso
+        d.sleep(300).await;
+        let (cam0, ..) = d.view();
+        d.drag(c, (c.0 + 120., c.1 - 50.), 10, MouseButton::Left, NONE)
+            .await;
+        let (cam1, ..) = d.view();
+        d.check(
+            "viewport: left-drag orbits",
+            (cam1.yaw - cam0.yaw).abs() > 0.3,
+            format!(
+                "yaw {:.2} -> {:.2}, pitch {:.2} -> {:.2}",
+                cam0.yaw, cam1.yaw, cam0.pitch, cam1.pitch
+            ),
+        );
+        d.shot("05-orbit").await;
+        d.drag(c, (c.0 + 90., c.1 + 40.), 10, MouseButton::Left, SHIFT)
+            .await;
+        let (cam2, ..) = d.view();
+        d.check(
+            "viewport: shift-drag pans",
+            (cam2.target - cam1.target).length() > 0.5 * 1e-3,
+            format!("target {:?} -> {:?}", cam1.target, cam2.target),
+        );
+        d.drag(c, (c.0 - 60., c.1 + 30.), 8, MouseButton::Right, NONE)
+            .await;
+        let (cam2b, ..) = d.view();
+        d.check(
+            "viewport: right-drag pans",
+            (cam2b.target - cam2.target).length() > 1e-3,
+            format!("target moved {:.3}", (cam2b.target - cam2.target).length()),
+        );
+        d.scroll(c, ScrollDelta::Lines(point(0., 3.)), NONE);
+        d.sleep(150).await;
+        let (cam3, ..) = d.view();
+        d.check(
+            "viewport: mouse wheel zooms in",
+            cam3.distance < cam2b.distance * 0.9,
+            format!("distance {:.1} -> {:.1}", cam2b.distance, cam3.distance),
+        );
+        d.scroll(c, ScrollDelta::Pixels(point(px(0.), px(60.))), CTRL);
+        d.sleep(150).await;
+        let (cam3b, ..) = d.view();
+        d.check(
+            "viewport: trackpad ctrl-scroll zooms",
+            cam3b.distance < cam3.distance * 0.9,
+            format!("distance {:.1} -> {:.1}", cam3.distance, cam3b.distance),
+        );
+        d.scroll(c, ScrollDelta::Pixels(point(px(40.), px(20.))), NONE);
+        d.sleep(150).await;
+        let (cam4, ..) = d.view();
+        d.check(
+            "viewport: trackpad scroll orbits",
+            (cam4.yaw - cam3b.yaw).abs() > 1e-3,
+            format!("yaw {:.2} -> {:.2}", cam3b.yaw, cam4.yaw),
+        );
+        d.dispatch(PlatformInput::Pinch(PinchEvent {
+            position: p(c.0, c.1),
+            delta: 0.4,
+            modifiers: NONE,
+            phase: TouchPhase::Moved,
+        }));
+        d.sleep(150).await;
+        let (cam5, ..) = d.view();
+        d.check(
+            "viewport: pinch zooms",
+            (cam5.distance - cam4.distance).abs() > 1e-3,
+            format!("distance {:.1} -> {:.1}", cam4.distance, cam5.distance),
+        );
+        d.click((1319., TB_Y)).await; // Fit
+        d.click((1233., TB_Y)).await; // Top
+        d.sleep(500).await;
+        let (cam6, ..) = d.view();
+        d.check(
+            "viewport: Top preset after Fit",
+            cam6.pitch > 1.4,
+            format!("pitch={:.2}", cam6.pitch),
+        );
+        d.shot("06-top").await;
+        d.click((1145., TB_Y)).await; // Iso
+        d.click((1319., TB_Y)).await; // Fit
+        d.sleep(800).await;
+
+        // picking: click on the model, then on empty space
+        let (_, area, _, _) = d.view();
+        let c = centre(area);
+        d.click(c).await;
+        let picked = d
+            .until(5_000, |w, cx| w.viewport.read(cx).selected().is_some())
+            .await;
+        d.check(
+            "picking: click on the model selects a part",
+            picked,
+            format!(
+                "selected={:?} workspace={:?}",
+                d.read(|w, cx| w.viewport.read(cx).selected()),
+                d.read(|w, _| w.selected_part)
+            ),
+        );
+        d.shot("07-picked").await;
+        d.click((
+            f32::from(area.origin.x) + 40.,
+            f32::from(area.origin.y) + f32::from(area.size.height) * 0.45,
+        ))
+        .await;
+        let cleared = d
+            .until(5_000, |w, cx| w.viewport.read(cx).selected().is_none())
+            .await;
+        d.check(
+            "picking: click on empty space clears the selection",
+            cleared,
+            "",
+        );
+        d.mv(c, false).await;
+        let hov = d
+            .until(5_000, |w, cx| w.viewport.read(cx).probe().2.is_some())
+            .await;
+        d.check(
+            "picking: hover highlights a part",
+            hov,
+            format!("hovered={:?}", d.view().2),
+        );
+        // parts tree
+        d.click((100., 76.)).await;
+        let sel = d.read(|w, cx| (w.selected_part, w.viewport.read(cx).selected()));
+        d.check(
+            "parts tree: click selects the part in the viewport",
+            sel == (Some(0), Some(0)),
+            format!("{sel:?}"),
+        );
+        d.click((100., 76.)).await;
+        d.check(
+            "parts tree: second click deselects",
+            d.read(|w, _| w.selected_part.is_none()),
+            "",
+        );
+        // display toggles
+        d.click((317., 59.)).await;
+        let e1 = d.read(|w, cx| w.viewport.read(cx).display().edges);
+        d.click((317., 59.)).await;
+        let e2 = d.read(|w, cx| w.viewport.read(cx).display().edges);
+        d.check(
+            "display toggle: Edges off then on",
+            !e1 && e2,
+            format!("{e1} then {e2}"),
+        );
+        let b0 = d.read(|w, cx| w.viewport.read(cx).display().backdrop);
+        d.click((549., 59.)).await;
+        d.sleep(600).await;
+        let b1 = d.read(|w, cx| w.viewport.read(cx).display().backdrop);
+        d.shot("08-backdrop-next").await;
+        d.click((549., 59.)).await;
+        d.click((549., 59.)).await;
+        let b3 = d.read(|w, cx| w.viewport.read(cx).display().backdrop);
+        d.check(
+            "display toggle: backdrop cycles and returns after three clicks",
+            b0 != b1 && b0 == b3,
+            format!("{b0:?} -> {b1:?} ... {b3:?}"),
+        );
+        d.click((496., 59.)).await; // Ortho
+        d.sleep(600).await;
+        let ortho = d.read(|w, cx| w.viewport.read(cx).display().ortho);
+        let cam_o = d.view().0.ortho;
+        d.shot("08b-ortho").await;
+        d.click((496., 59.)).await;
+        d.check(
+            "display toggle: Ortho switches the camera projection",
+            ortho && cam_o && !d.view().0.ortho,
+            format!("ortho={ortho} camera.ortho={cam_o}"),
+        );
+    }
+    if d.want("panels") {
+        // ---- panels ----
+        let (l0, r0, h0) = d.read(|w, _| (w.left_w, w.right_w, w.drawer_h));
+        d.drag(
+            (l0 + 1., 300.),
+            (l0 + 81., 300.),
+            6,
+            MouseButton::Left,
+            NONE,
+        )
+        .await;
+        let l1 = d.read(|w, _| w.left_w);
+        d.check(
+            "panels: left splitter drag widens the side panel",
+            (l1 - (l0 + 80.)).abs() < 3.,
+            format!("{l0} -> {l1}"),
+        );
+        d.drag(
+            (1440. - r0 - 1., 300.),
+            (1440. - r0 - 101., 300.),
+            6,
+            MouseButton::Left,
+            NONE,
+        )
+        .await;
+        let r1 = d.read(|w, _| w.right_w);
+        d.check(
+            "panels: right splitter drag widens the chat panel",
+            (r1 - (r0 + 100.)).abs() < 3.,
+            format!("{r0} -> {r1}"),
+        );
+        let dy = 900. - 24. - h0 - 1.;
+        d.drag((700., dy), (700., dy - 120.), 6, MouseButton::Left, NONE)
+            .await;
+        let h1 = d.read(|w, _| w.drawer_h);
+        d.check(
+            "panels: drawer splitter drag grows the drawer",
+            (h1 - (h0 + 120.)).abs() < 3.,
+            format!("{h0} -> {h1}"),
+        );
+        d.shot("09-resized").await;
+        d.drag((l1 + 1., 300.), (l0 + 1., 300.), 6, MouseButton::Left, NONE)
+            .await;
+        d.drag(
+            (1440. - r1 - 1., 300.),
+            (1440. - r0 - 1., 300.),
+            6,
+            MouseButton::Left,
+            NONE,
+        )
+        .await;
+        let dy2 = 900. - 24. - h1 - 1.;
+        d.drag((700., dy2), (700., dy2 + 120.), 6, MouseButton::Left, NONE)
+            .await;
+        d.click((1366., TB_Y)).await;
+        let t1 = d.read(|w, _| w.left_open);
+        d.click((1366., TB_Y)).await;
+        d.click((1418., TB_Y)).await;
+        let t2 = d.read(|w, _| w.right_open);
+        d.click((1418., TB_Y)).await;
+        d.key("cmd-j").await;
+        let t3 = d.read(|w, _| w.drawer_open);
+        d.key("cmd-j").await;
+        d.check(
+            "panels: toolbar toggles and cmd-j hide and restore",
+            !t1 && !t2 && !t3 && d.read(|w, _| w.left_open && w.right_open && w.drawer_open),
+            format!("left={t1} right={t2} drawer={t3} after restore ok"),
+        );
+    }
+    if d.want("drawings") {
+        // ---- drawings tab ----
+        d.click((457., TAB_Y)).await;
+        let drawn = d
+            .until(30_000, |w, _| {
+                !w.sheets.items.is_empty() && w.sheets.rev == Some(w.snap.revision)
+            })
+            .await;
+        d.check(
+            "drawings tab: sheets rendered for the current revision",
+            drawn,
+            format!("{} sheet(s)", d.read(|w, _| w.sheets.items.len())),
+        );
+        d.shot("10-drawings").await;
+        d.scroll((700., 760.), ScrollDelta::Lines(point(0., -6.)), NONE);
+        d.sleep(300).await;
+        d.shot("10b-drawings-scrolled").await;
+        d.scroll((700., 760.), ScrollDelta::Lines(point(0., 12.)), NONE);
+        d.sleep(200).await;
+        d.click((545., 648.)).await; // Fit height
+        d.sleep(300).await;
+        let fit = d.read(|w, _| w.sheet_fit_height);
+        d.check("drawings tab: Fit height toggles", fit, "");
+        d.shot("10c-drawings-fit-height").await;
+        d.click((545., 648.)).await;
+        let rev_before = d.read(|w, _| w.sheets.rev);
+        d.act(|w, _, cx| w.set_param("height", Value::Num(44.0), cx));
+        d.idle().await;
+        let synced = d
+            .until(30_000, |w, _| {
+                w.sheets.rev == Some(w.snap.revision) && w.sheets.rev != rev_before
+            })
+            .await;
+        d.check(
+            "drawings tab: re-renders after a param change",
+            synced,
+            format!(
+                "sheet rev {:?} -> {:?}",
+                rev_before,
+                d.read(|w, _| w.sheets.rev)
+            ),
+        );
+        d.shot("11-drawings-updated").await;
+    }
+    if d.want("menus") {
+        // ---- console, export menu, examples menu ----
+        d.click((530., TAB_Y)).await;
+        d.shot("12-console").await;
+        d.click((283., TB_Y)).await;
+        let eo = d.read(|w, _| w.export_open);
+        d.shot("13-export-menu").await;
+        d.click((700., 400.)).await;
+        d.check(
+            "export menu: opens and closes on outside click",
+            eo && !d.read(|w, _| w.export_open),
+            format!("opened={eo}"),
+        );
+        d.click((350., TB_Y)).await;
+        let xo = d.read(|w, _| w.examples_open);
+        d.shot("14-examples-menu").await;
+        d.check("examples menu: opens", xo, "");
+        d.click((350., 74.)).await;
+        d.idle().await;
+        let loaded = d.read(|w, _| {
+            (
+                w.snap.path.is_none(),
+                w.snap.source.clone(),
+                w.snap.parts.len(),
+            )
+        });
+        d.check(
+            "examples menu: choosing an example loads it",
+            loaded.0
+                && !loaded.1.contains("plug")
+                && loaded.2 > 0
+                && !d.read(|w, _| w.examples_open),
+            format!("{} parts, {} bytes of source", loaded.2, loaded.1.len()),
+        );
+        d.sleep(600).await;
+        d.shot("15-example-loaded").await;
+        d.click((457., TAB_Y)).await;
+        let drawn = d
+            .until(30_000, |w, _| {
+                !w.sheets.items.is_empty() && w.sheets.rev == Some(w.snap.revision)
+            })
+            .await;
+        d.check(
+            "drawings tab: shows the loaded example's sheets",
+            drawn,
+            format!("{} sheet(s)", d.read(|w, _| w.sheets.items.len())),
+        );
+        d.sleep(400).await;
+        d.shot("15b-example-drawings").await;
+        d.scroll((700., 760.), ScrollDelta::Lines(point(0., -6.)), NONE);
+        d.sleep(300).await;
+        d.shot("15c-example-drawings-scrolled").await;
+        d.click((313., TAB_Y)).await;
+    }
+    if d.want("exports") {
+        // ---- exports (dialog bypassed) ----
+        let dir = d.out.join("exports");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        for (fmt, ext, magic) in [
+            (ExportFormat::Step, "step", "ISO-10303"),
+            (ExportFormat::Stl, "stl", "paramod STL"),
+            (ExportFormat::Pdf, "pdf", "%PDF"),
+            (ExportFormat::Svg, "svg", "<svg"),
+            (ExportFormat::Png, "png", "PNG"),
+        ] {
+            let path = dir.join(format!("model.{ext}"));
+            let p2 = path.clone();
+            d.act(move |w, _, cx| w.export_to(fmt, p2, cx));
+            let ok = d
+                .until(60_000, |w, _| {
+                    w.log.iter().any(|l| {
+                        l.text.starts_with("Exported") && l.text.contains(&format!("model.{ext}"))
+                    })
+                })
+                .await;
+            let bytes = std::fs::read(&path).unwrap_or_default();
+            let head = String::from_utf8_lossy(&bytes[..bytes.len().min(400)]).to_string();
+            d.check(
+                &format!("export {ext}: file written with the right header"),
+                ok && bytes.len() > 100 && head.contains(magic),
+                format!("{} bytes, logged={ok}", bytes.len()),
+            );
+        }
+    }
+    if d.want("saveopen") {
+        // ---- save / open round trip ----
+        let saved = d.out.join("saved.pmod");
+        let s2 = saved.clone();
+        d.act(move |w, _, _| w.doc.send(Request::Save(Some(s2))));
+        let ok = d.until(15_000, |w, _| w.snap.path.is_some()).await;
+        let on_disk = std::fs::read_to_string(&saved).unwrap_or_default();
+        let in_app = d.read(|w, _| w.snap.source.clone());
+        d.check(
+            "save as: file contains the document source and the app follows the new path",
+            ok && on_disk == in_app && !d.read(|w, _| w.is_dirty()),
+            format!(
+                "{} bytes, dirty={}",
+                on_disk.len(),
+                d.read(|w, _| w.is_dirty())
+            ),
+        );
+        d.click((900., 400.)).await; // focus nothing special
+        d.click((313., TAB_Y)).await;
+        d.click((900., 800.)).await;
+        d.key("cmd-down").await;
+        d.type_text("\n// edited by selftest\n").await;
+        d.sleep(700).await;
+        d.check(
+            "dirty marker after an edit",
+            d.read(|w, _| w.is_dirty()),
+            "",
+        );
+        d.key("cmd-s").await;
+        let wrote = d.until(15_000, |w, _| !w.is_dirty()).await;
+        let on_disk = std::fs::read_to_string(&saved).unwrap_or_default();
+        d.check(
+            "cmd-s: saves in place",
+            wrote && on_disk.contains("edited by selftest"),
+            format!("{} bytes", on_disk.len()),
+        );
+        d.shot("16-saved").await;
+        d.act(|w, _, _| w.doc.send(Request::New));
+        d.idle().await;
+        let s3 = saved.clone();
+        d.act(move |w, _, _| w.doc.send(Request::Open(s3)));
+        let reopened = d
+            .until(15_000, |w, _| {
+                w.snap.path.is_some() && w.snap.source.contains("edited by selftest")
+            })
+            .await;
+        d.check(
+            "open: the saved file loads back",
+            reopened,
+            format!("parts={}", d.read(|w, _| w.snap.parts.len())),
+        );
+        d.idle().await;
+    }
+    if d.want("mcp") {
+        // ---- agent / MCP edit shows up in the UI ----
+        if let Ok(url) = d.read(|w, _| w.mcp_url.clone()) {
+            let rev0 = d.rev();
+            let call = |body: &str, sid: Option<&str>| -> (String, String) {
+                let mut c = Command::new("curl");
+                c.args([
+                    "-s",
+                    "-i",
+                    "-m",
+                    "20",
+                    "-X",
+                    "POST",
+                    &url,
+                    "-H",
+                    "content-type: application/json",
+                    "-H",
+                    "accept: application/json, text/event-stream",
+                ]);
+                if let Some(s) = sid {
+                    c.args(["-H", &format!("mcp-session-id: {s}")]);
+                }
+                let o = c.args(["-d", body]).output().ok();
+                let t = o
+                    .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+                    .unwrap_or_default();
+                let sid = t
+                    .lines()
+                    .find_map(|l| {
+                        l.to_lowercase()
+                            .strip_prefix("mcp-session-id:")
+                            .map(|v| v.trim().to_string())
+                    })
+                    .unwrap_or_default();
+                (t, sid)
+            };
+            let (init, sid) = call(
+                r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"selftest","version":"0"}}}"#,
+                None,
+            );
+            let _ = call(
+                r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+                Some(&sid),
+            );
+            let (tools, _) = call(
+                r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+                Some(&sid),
+            );
+            let n_tools = tools.matches("\"name\"").count();
+            d.check(
+                "MCP: initialize + tools/list answer",
+                init.contains("serverInfo")
+                    && tools.contains("set_params")
+                    && tools.contains("get_source"),
+                format!("{n_tools} tool names in the reply"),
+            );
+            let name = d.read(|w, _| {
+                w.snap
+                    .params
+                    .iter()
+                    .find(|p| matches!(p.kind, ParamKind::Number { .. }))
+                    .map(|p| p.name.clone())
+            });
+            if let Some(name) = name {
+                let before = num_of(d.param(&name));
+                let nv = before + 3.0;
+                let body = format!(
+                    r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"set_params","arguments":{{"values":{{"{name}":{nv}}}}}}}}}"#
+                );
+                let (res, _) = call(&body, Some(&sid));
+                let seen = d
+                    .until(15_000, |w, _| {
+                        w.snap.revision > rev0
+                            && w.snap
+                                .params
+                                .iter()
+                                .any(|p| p.name == name && (num(&p.value) - nv).abs() < 1e-6)
+                    })
+                    .await;
+                d.check(
+                    "MCP: set_params call changes the document and the UI follows",
+                    seen,
+                    format!(
+                        "{name} {before} -> {}; reply {} bytes",
+                        num_of(d.param(&name)),
+                        res.len()
+                    ),
+                );
+                d.idle().await;
+            }
+        }
+        d.shot("17-after-mcp").await;
+    }
+
+    if d.want("controls") {
+        // ---- toggle and choice params (housing has neither) ----
+        let src = "unit mm\nparam size = 30 [10..60] \"Size\"\nparam holey = true \"Drill a hole\"\nparam style = \"round\" in [\"round\", \"square\"] \"Shape\"\nlet body = if style == \"round\" then cyl(d = size, h = size) else box(size, size, size)\npart \"blk\" = if holey then body - cyl(d = 8, h = 100, center = true) else body\n".to_string();
+        d.act(move |w, _, cx| w.open_example(src, cx));
+        d.idle().await;
+        d.sleep(500).await;
+        d.shot("20-controls").await;
+        let t0 = d.read(|w, _| {
+            w.snap
+                .params
+                .iter()
+                .find(|p| p.name == "holey")
+                .map(|p| p.value.clone())
+        });
+        let tris0 = d.tris();
+        d.click((TOGGLE_X, TOGGLE_Y)).await;
+        d.idle().await;
+        let t1 = d.read(|w, _| {
+            w.snap
+                .params
+                .iter()
+                .find(|p| p.name == "holey")
+                .map(|p| p.value.clone())
+        });
+        d.check(
+            "toggle param: click flips the bool and rebuilds",
+            t0 != t1 && d.tris() != tris0,
+            format!("{t0:?} -> {t1:?}, tris {tris0} -> {}", d.tris()),
+        );
+        d.shot("21-toggle").await;
+        d.click((SELECT_X, SELECT_Y)).await;
+        let open = d.read(|w, _| w.open_select.clone());
+        d.shot("22-select-open").await;
+        d.click((SELECT_X, SELECT_Y + 30.)).await;
+        d.idle().await;
+        let st = d.read(|w, _| {
+            w.snap
+                .params
+                .iter()
+                .find(|p| p.name == "style")
+                .map(|p| p.value.clone())
+        });
+        d.check(
+            "choice param: dropdown opens and picking an option applies it",
+            open.is_some() && matches!(&st, Some(Value::Str(s)) if s == "square"),
+            format!("open={open:?} style={st:?}"),
+        );
+        d.shot("23-select-picked").await;
+    }
+}
+
+/// A stand-in for the Messages API so the chat panel runs its real agent loop (HTTP, SSE, tool
+/// calls into the engine) without a key: a user turn gets a `set_params` tool call, the tool result
+/// gets a closing text.
+fn start_fake_api() {
+    use std::io::{BufRead, BufReader, Read};
+    let Ok(listener) = std::net::TcpListener::bind("127.0.0.1:0") else {
+        return;
+    };
+    let port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
+    // single-threaded at this point (before the app starts)
+    unsafe {
+        std::env::set_var("ANTHROPIC_API_KEY", "selftest-key");
+        std::env::set_var("ANTHROPIC_BASE_URL", format!("http://127.0.0.1:{port}"));
+    }
+    std::thread::spawn(move || {
+        for conn in listener.incoming().flatten() {
+            let mut conn = conn;
+            let mut rd = BufReader::new(conn.try_clone().expect("clone"));
+            let mut len = 0usize;
+            loop {
+                let mut line = String::new();
+                if rd.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some(v) = line.to_lowercase().strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap_or(0);
+                }
+            }
+            let mut body = vec![0u8; len];
+            let _ = rd.read_exact(&mut body);
+            let req: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+            let last = req["messages"]
+                .as_array()
+                .and_then(|m| m.last())
+                .cloned()
+                .unwrap_or_default();
+            let is_result = last["content"]
+                .as_array()
+                .is_some_and(|c| c.iter().any(|b| b["type"] == "tool_result"));
+            let ev = |v: serde_json::Value| {
+                format!(
+                    "event: {}\ndata: {}\n\n",
+                    v["type"].as_str().unwrap_or(""),
+                    v
+                )
+            };
+            let mut sse = ev(
+                serde_json::json!({"type":"message_start","message":{"id":"msg_st","role":"assistant","content":[]}}),
+            );
+            if is_result {
+                sse += &ev(
+                    serde_json::json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+                );
+                for part in ["Set the ", "bolt count to 6."] {
+                    sse += &ev(
+                        serde_json::json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":part}}),
+                    );
+                }
+                sse += &ev(serde_json::json!({"type":"content_block_stop","index":0}));
+                sse += &ev(
+                    serde_json::json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":6}}),
+                );
+            } else {
+                sse += &ev(
+                    serde_json::json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_st","name":"set_params","input":{}}}),
+                );
+                for part in ["{\"values\":", "{\"bolts\": 6}}"] {
+                    sse += &ev(
+                        serde_json::json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":part}}),
+                    );
+                }
+                sse += &ev(serde_json::json!({"type":"content_block_stop","index":0}));
+                sse += &ev(
+                    serde_json::json!({"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":9}}),
+                );
+            }
+            sse += &ev(serde_json::json!({"type":"message_stop"}));
+            let head = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                sse.len()
+            );
+            let _ = conn.write_all(head.as_bytes());
+            let _ = conn.write_all(sse.as_bytes());
+        }
+    });
+}

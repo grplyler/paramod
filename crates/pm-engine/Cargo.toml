@@ -1,0 +1,21 @@
+[package]
+name = "pm-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+pm-core.workspace = true
+pm-lang.workspace = true
+pm-solve.workspace = true
+pm-sdf.workspace = true
+pm-brep.workspace = true
+pm-render.workspace = true
+pm-draft.workspace = true
+pm-sheet.workspace = true
+glam.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+resvg = { version = "0.49", default-features = false, features = ["text", "system-fonts"] }

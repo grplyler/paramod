@@ -1,0 +1,144 @@
+# Pmod language reference (v0)
+
+Pmod is a small functional language for parametric solids. One `.pmod` file is one model. Everything
+is an immutable expression; there are no statements with side effects. Comments are `// ...`.
+Newlines and `;` both end a top-level item; whitespace is otherwise free.
+
+Lengths are plain numbers in the file's unit. Angles are degrees. Z is up, X is right, Y is depth
+(the front view looks along +Y).
+
+## Top level
+
+```
+unit mm                                   // mm | cm | m | in | ft, default mm; at most once, first
+param width  = 80 [40..200] "Overall width"        // number with range
+param holes  = 4 [1..12 step 1] "Hole count"       // stepped (integer) number
+param vented = true "Add vent slots"               // bool
+param style  = "round" in ["round", "square"] "Corner style"   // choice
+let wall = 3                              // constant; may use params and earlier lets
+fn rib(l, h, t = wall) = polygon([[0,0],[l,0],[0,h]]) |> extrude(t)
+part "body" = EXPR                        // a named output solid; any number of parts
+drawing "body" { ... }                    // see Drawings
+```
+
+The range, `step` and the doc string of a `param` are optional. A param's default must be a
+literal (the app rewrites it when the user moves a slider).
+
+## Expressions
+
+- Literals: `12`, `1.5`, `true`, `"text"`, lists `[a, b, c]`. A point or vector is a list: `[x, y]`, `[x, y, z]`.
+- A number may carry a unit suffix, converted to the file unit: `2in`, `10mm`, `1ft`, `0.5m`.
+- Arithmetic `+ - * / % ^`, comparison `== != < <= > >=`, logic `and or not`.
+- `if c then a else b`.
+- Block with local names: `{ let a = 1; let b = a * 2; a + b }` (value is the last expression).
+- Call: `f(a, b)`, with named arguments after positional ones: `cyl(r = 3, h = 10)`.
+- Pipe: `x |> f(a, b)` is `f(x, a, b)`. Chains read top to bottom.
+- Range: `0..n` (exclusive), `0..=n` (inclusive). List comprehension: `[for i in 0..n: expr]`,
+  with a filter: `[for i in 0..n if i % 2 == 0: expr]`. Index `xs[i]`, length `len(xs)`.
+- On solids and on profiles: `a + b` union, `a - b` difference, `a & b` intersection.
+
+Math: `sin cos tan asin acos atan atan2` (degrees), `sqrt abs min max floor ceil round lerp(a,b,t)
+clamp(x,lo,hi) sum(list)`, `str(x)` (number to text; `"a" + 3` also works), constant `pi`.
+A line break ends an item, except after an operator, `,` or `=`, and before `|>`, `and`, `or`,
+`then`, `else`, so long pipelines can be split across lines. Inside `( )` and `[ ]` line breaks are
+ignored. A failing item reports its error and the rest of the file still evaluates; names bound by
+a failed `let` stay silent in later errors.
+
+## Solids
+
+| Call | Result |
+| --- | --- |
+| `box(x, y, z, center = false)` | Box from the origin corner, or centered |
+| `cyl(r \| d, h, center = false)` | Cylinder along Z from z = 0 |
+| `cone(r1, r2, h)` | Cone or frustum along Z |
+| `sphere(r \| d)` | Sphere at the origin |
+| `torus(R, r)` | Ring radius `R`, tube radius `r`, around Z |
+| `extrude(profile, h, twist = 0, scale = 1)` | Profile swept up Z |
+| `revolve(profile, angle = 360)` | Profile's x is radius, y is height; swept around Z |
+
+## Profiles (2D)
+
+`rect(w, h, center = false, r = 0)` (corner at the origin unless `center`; `r` is clamped to half the
+short side), `circle(r | d)` and `slot(length, width)` and `ngon(n, r)` (centered on the origin; the
+slot lies along X with round ends and `length` is overall; the ngon's first corner is on +X),
+`polygon(points)` (as given), `offset(profile, d)`, and `sketch { ... }` (below). Profiles take `+ - &` and the
+2D forms of `move`, `rot`, `scale`, `mirror`.
+
+## Transforms and combinators
+
+- `move(s, x, y, z)` or `move(s, [x, y, z])`; `rot(s, x, y, z)` (degrees about X then Y then Z) or
+  `rot(s, axis = [0,0,1], a = 30)`; `scale(s, k)` or `scale(s, x, y, z)`; `mirror(s, "x" | "y" | "z")`.
+- `union(list)`, `diff(a, list)`, `inter(list)` for lists; the operators for pairs.
+- Patterns: `linear(s, n, [dx, dy, dz])`, `polar(s, n, axis = "z", angle = 360)`,
+  `grid(s, nx, ny, dx, dy)`. Each returns the union of the copies (at most 10000). `polar` spreads
+  `n` copies over `angle` (a full circle leaves no duplicate at the end; a partial arc puts the first
+  and last copy on its ends); `axis` is `"x" | "y" | "z"` or a vector, through the origin.
+  `mirror(s, axis)` flips across the plane through the origin with that normal. Patterns and
+  transforms also work on 2D profiles (about the Z axis for `polar`).
+- Soft ops (built with the SDF kernel): `fillet(s, r)` rounds every edge, `shell(s, t)` hollows to
+  wall `t`, `offset(s, d)` grows or shrinks, `blend(a, b, k)` is a smooth union with radius `k`.
+- Looks: `color(s, "#c0c4cc")` (`#rgb`, `#rrggbb`, `#rrggbbaa`, a colour name such as `red`,
+  `silver`, `steel`, `wood`, or `[r, g, b]` in 0..1); `material(s, "metal" | "plastic" | "matte" | "glass" | "wood")`.
+  A part has one colour and material: combining solids keeps the first one that was set.
+- A `part` must be a solid; a 2D profile is an error (extrude or revolve it). Everything is checked:
+  sizes and radii must be > 0, counts whole numbers, and every error carries line and column.
+
+## Sketches (constraint solved)
+
+```
+let plate = sketch {
+  point a = [0, 0]; point b = [60, 2]; point c = [58, 30]; point d = [1, 31]   // initial guesses
+  line ab = a b; line bc = b c; line cd = c d; line da = d a
+  fix a
+  horizontal ab; vertical bc; horizontal cd; vertical da
+  length ab = width; length bc = 30
+}
+```
+
+Entities: `point`, `line p q`, `arc center start end`, `circle center r`. Constraints: `fix p`,
+`coincident p q`, `horizontal l`, `vertical l`, `distance p q = d`, `dx p q = d`, `dy p q = d`,
+`length l = d`, `parallel l m`, `perpendicular l m`, `angle l m = a`, `equal l m`, `radius e = r`,
+`tangent l e`, `on p e`, `midpoint p l`. `fix p = [x, y]` pins a point somewhere other than its
+guess. Values may use params and lets. The outline is the closed loop of lines and arcs: edges are
+chained from the first one, in declaration order, wherever their end points meet (same point or
+tied by `coincident`). Extra loops and `circle name = center r` entities become holes in the
+largest loop. An under-constrained sketch still solves and warns with its free degrees of freedom;
+an unclosed outline is an error. The result is a path whose last segment ends exactly at its start.
+
+## Drawings
+
+```
+drawing "bracket" {
+  title "Mounting bracket"
+  sheet A3                  // A4 A3 A2 A1 Letter Tabloid ArchC ArchD
+  scale 1:2                 // omit to fit automatically
+  style mechanical          // mechanical | architectural
+  view front; view top; view right; view iso
+  view front hidden         // show hidden lines dashed
+  section A x = width / 2   // cut plane x|y|z = offset
+  note "Break all edges 0.5"
+}
+```
+
+Views are `front back left right top bottom iso`. Dimensions are placed automatically.
+A view may carry modifiers after its name: `hidden` (dashed hidden lines), `nodims`,
+`label "PLAN"`, `scale 1:4`. Titles and notes are string expressions, so `note "Width " + width`
+works. `scale 1:2` means paper:model (stored as 0.5). The drawing's name is the part it shows.
+
+## Example
+
+```
+unit mm
+param width = 80 [40..200] "Width"
+param depth = 50 [30..120] "Depth"
+param thick = 6 [2..20] "Plate thickness"
+param holes = 4 [2..12 step 1] "Hole count"
+
+let plate = rect(width, depth, r = 6) |> extrude(thick)
+let hole  = cyl(d = 6, h = thick + 2) |> move(0, depth / 2, -1)
+let row   = union([for i in 0..holes: hole |> move(lerp(10, width - 10, i / (holes - 1)), 0, 0)])
+
+part "bracket" = (plate - row) |> color("#b8bec9") |> material("metal")
+
+drawing "bracket" { sheet A3; view front; view top; view iso; section A y = depth / 2 }
+```
