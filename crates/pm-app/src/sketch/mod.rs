@@ -409,10 +409,19 @@ impl SketchEditor {
                     .child(format!("{} · {}", self.doc.name, plane_name(self.doc.plane))),
             )
             .child(
-                Self::button("sk-finish", "Finish sketch", true)
-                    .text_color(Theme::text())
+                div()
+                    .id("sk-finish")
+                    .flex()
+                    .items_center()
+                    .h(px(22.))
+                    .px(px(10.))
+                    .rounded(px(3.))
+                    .text_size(px(12.))
+                    .cursor_pointer()
+                    .text_color(gpui::white())
                     .bg(Theme::accent())
                     .hover(|s| s.bg(rgba(0x5c9dffff)))
+                    .child("Finish sketch")
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(SketchEvent::Finished))),
             )
     }
