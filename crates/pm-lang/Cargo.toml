@@ -7,5 +7,6 @@ license.workspace = true
 [dependencies]
 pm-core.workspace = true
 pm-solve.workspace = true
+pm-sdf.workspace = true
 glam.workspace = true
 thiserror.workspace = true

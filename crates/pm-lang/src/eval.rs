@@ -7,6 +7,7 @@ use pm_core::{
     Value, ViewKind, ViewSpec,
 };
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 const STEP_LIMIT: u64 = 3_000_000;
@@ -20,7 +21,23 @@ pub struct Ev {
     pub frames: Vec<Vec<HashMap<String, V>>>,
     pub diags: Vec<Diagnostic>,
     steps: u64,
+    /// Folder `import` paths are relative to.
+    pub dir: Option<PathBuf>,
+    /// Files being evaluated above this one (cycle check).
+    chain: Vec<PathBuf>,
+    /// Param values given by the importing file.
+    overrides: HashMap<String, (V, Span)>,
+    imports: HashMap<String, Import>,
+    import_cache: HashMap<String, V>,
 }
+
+/// An `import "file" as name`: the parsed file, ready to evaluate once per distinct call.
+enum Import {
+    Ok { file: String, path: PathBuf, source: Rc<String>, items: Rc<Vec<Item>> },
+    Failed,
+}
+
+const IMPORT_DEPTH: usize = 8;
 
 impl Ev {
     pub fn new() -> Self {
@@ -31,6 +48,11 @@ impl Ev {
             frames: vec![vec![]],
             diags: Vec::new(),
             steps: 0,
+            dir: None,
+            chain: Vec::new(),
+            overrides: HashMap::new(),
+            imports: HashMap::new(),
+            import_cache: HashMap::new(),
         }
     }
 
@@ -222,6 +244,9 @@ impl Ev {
 
     fn call(&mut self, c: &Call, span: Span) -> R<V> {
         let user = self.fns.get(&c.name).cloned();
+        if user.is_none() && self.imports.contains_key(&c.name) {
+            return self.call_import(c, span);
+        }
         if user.is_none() && !BUILTINS.contains(&c.name.as_str()) {
             let names: Vec<String> = self.fns.keys().cloned().collect();
             return Err(builtins::unknown_function(&c.name, &names, c.name_span));
@@ -276,6 +301,10 @@ impl Ev {
     // ---- top level ----
 
     pub fn run(mut self, items: Vec<Item>) -> Scene {
+        self.run_items(items)
+    }
+
+    pub fn run_items(&mut self, items: Vec<Item>) -> Scene {
         let mut scene = Scene::default();
         // `unit` first so numbers with suffixes convert correctly.
         let mut seen_unit = false;
@@ -307,6 +336,21 @@ impl Ev {
                 Item::Fn(f) => {
                     self.fns.insert(f.name.0.clone(), Rc::new(f));
                 }
+                Item::Import { file, alias } => self.import(&file, &alias),
+                Item::Assembly { name, expr } => {
+                    let r = self.eval(&expr);
+                    let Some(v) = self.report(r) else { continue };
+                    let r = crate::asm::nodes_of(v, expr.span, "an assembly");
+                    let Some(nodes) = self.report(r) else { continue };
+                    if nodes.is_empty() {
+                        self.diags.push(Diagnostic::error(format!("assembly \"{}\" has no components", name.0), name.1));
+                        continue;
+                    }
+                    if scene.parts.iter().any(|p| p.path.first() == Some(&name.0)) {
+                        self.diags.push(Diagnostic::warning(format!("duplicate assembly name \"{}\"", name.0), name.1));
+                    }
+                    crate::asm::emit(&name.0, &nodes, &mut scene.parts);
+                }
                 Item::Part { name, expr } => {
                     let r = self.eval(&expr);
                     let Some(v) = self.report(r) else { continue };
@@ -328,6 +372,10 @@ impl Ev {
                             "a part must be a solid, but this is a 2D profile; use extrude(...) or revolve(...)",
                             expr.span,
                         )),
+                        V::Node(_) => self.diags.push(Diagnostic::error(
+                            "a part must be a solid, but this is a component or assembly; list it in `assembly \"name\" = [...]`",
+                            expr.span,
+                        )),
                         V::Poison => {}
                         o => self.diags.push(Diagnostic::error(
                             format!("a part must be a solid, got {}", type_name(&o)),
@@ -337,12 +385,7 @@ impl Ev {
                 }
                 Item::Drawing(d) => {
                     if let Some(spec) = self.drawing(&d) {
-                        if !scene.parts.iter().any(|p| p.name == spec.name) {
-                            self.diags.push(Diagnostic::warning(
-                                format!("drawing \"{}\" does not match a part defined above it", spec.name),
-                                d.name.1,
-                            ));
-                        }
+                        self.check_drawing_target(&scene, &spec.name, d.name.1);
                         scene.drawings.push(spec);
                     }
                 }
@@ -400,6 +443,23 @@ impl Ev {
                 None => (Value::Str(s.clone()), ParamKind::Text),
             },
         };
+        let mut value = value;
+        if let Some((ov, ospan)) = self.overrides.remove(name) {
+            match (&ov, &kind) {
+                (V::Num(n), ParamKind::Number { .. }) => value = Value::Num(*n),
+                (V::Bool(b), ParamKind::Bool) => value = Value::Bool(*b),
+                (V::Str(t), ParamKind::Choice(c)) if c.contains(t) => value = Value::Str(t.clone()),
+                (V::Str(t), ParamKind::Choice(c)) => {
+                    self.diags.push(Diagnostic::error(format!("`{name}` must be one of: {}", c.join(", ")), ospan));
+                    let _ = t;
+                }
+                (V::Str(t), ParamKind::Text) => value = Value::Str(t.clone()),
+                (o, _) => self.diags.push(Diagnostic::error(
+                    format!("`{name}` was given {} but the param is {}", type_name(o), kind_word(&kind)),
+                    ospan,
+                )),
+            }
+        }
         let rv = match &value {
             Value::Num(n) => V::Num(*n),
             Value::Bool(b) => V::Bool(*b),
@@ -407,6 +467,133 @@ impl Ev {
         };
         self.globals.insert(name.clone(), rv);
         scene.params.push(Param { name: name.clone(), value, kind, doc: p.doc.clone(), value_span: p.lit_span });
+    }
+
+    /// A drawing shows an assembly, a component or a part: warn when its name is none of them.
+    fn check_drawing_target(&mut self, scene: &Scene, name: &str, span: Span) {
+        let hit = scene.parts.iter().any(|p| p.name == name || p.def == name || p.path.iter().any(|a| a == name));
+        if hit {
+            return;
+        }
+        // `caster` for an assembly placed several times is really "caster 1", "caster 2", ...
+        let numbered = |a: &String| a.strip_prefix(name).is_some_and(|r| r.strip_prefix(' ').is_some_and(|n| n.parse::<u32>().is_ok()));
+        let msg = if scene.parts.iter().any(|p| p.path.iter().any(numbered) || numbered(&p.name)) {
+            format!("drawing \"{name}\" names something placed several times; draw one instance, e.g. \"{name} 1\", or the component it is made of")
+        } else {
+            format!("drawing \"{name}\" does not match a part, component or assembly defined above it")
+        };
+        self.diags.push(Diagnostic::warning(msg, span));
+    }
+
+    // ---- imports ----
+
+    fn import(&mut self, file: &NameRef, alias: &NameRef) {
+        let (f, fspan) = (&file.0, file.1);
+        let fail = |ev: &mut Ev, msg: String| {
+            ev.diags.push(Diagnostic::error(msg, fspan));
+            ev.imports.insert(alias.0.clone(), Import::Failed);
+        };
+        if self.imports.contains_key(&alias.0) || self.fns.contains_key(&alias.0) || BUILTINS.contains(&alias.0.as_str()) {
+            self.diags.push(Diagnostic::error(format!("`{}` is already a function; pick another name for the import", alias.0), alias.1));
+            return;
+        }
+        let path = match &self.dir {
+            Some(d) => d.join(f),
+            None => PathBuf::from(f),
+        };
+        let canon = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        if self.chain.contains(&canon) || self.chain.len() >= IMPORT_DEPTH {
+            let mut names: Vec<String> = self.chain.iter().map(|p| short_name(p)).collect();
+            names.push(short_name(&canon));
+            let msg = if self.chain.contains(&canon) {
+                format!("import cycle: {}", names.join(" -> "))
+            } else {
+                format!("imports are nested too deeply ({})", names.join(" -> "))
+            };
+            return fail(self, msg);
+        }
+        let source = match std::fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) => {
+                let where_ = match &self.dir {
+                    Some(d) => format!(" (looked in {})", d.display()),
+                    None => " (no base folder: save the model first, or give an absolute path)".into(),
+                };
+                return fail(self, format!("cannot read import \"{f}\": {e}{where_}"));
+            }
+        };
+        let mut pd = Vec::new();
+        let items = crate::parser::parse(&source, &mut pd);
+        let bad: Vec<String> = pd
+            .iter()
+            .filter(|d| d.severity == pm_core::Severity::Error)
+            .map(|d| format!("line {}: {}", line_of(&source, d.span), d.message))
+            .collect();
+        if !bad.is_empty() {
+            return fail(self, format!("import \"{f}\" does not parse ({})", bad.join("; ")));
+        }
+        self.imports.insert(
+            alias.0.clone(),
+            Import::Ok { file: f.clone(), path: canon, source: Rc::new(source), items: Rc::new(items) },
+        );
+    }
+
+    fn call_import(&mut self, c: &Call, span: Span) -> R<V> {
+        let (file, path, source, items) = match self.imports.get(&c.name) {
+            Some(Import::Ok { file, path, source, items }) => (file.clone(), path.clone(), source.clone(), items.clone()),
+            _ => return Err(Fail::Silent),
+        };
+        let mut over: Vec<(String, V, Span)> = Vec::new();
+        for a in &c.args {
+            let v = self.eval(&a.value)?;
+            match &a.name {
+                Some(n) => over.push((n.clone(), v.unplaced(), a.value.span)),
+                None => return err(a.value.span, format!("give `{}` its params by name, e.g. {}(size = 10)", c.name, c.name)),
+            }
+        }
+        let call_span = Span { start: c.name_span.start, end: span.end };
+        let key = format!("{}|{:?}", c.name, over.iter().map(|(n, v, _)| (n, v)).collect::<Vec<_>>());
+        if let Some(v) = self.import_cache.get(&key) {
+            return match v {
+                V::Poison => Err(Fail::Silent),
+                v => Ok(v.clone()),
+            };
+        }
+        let mut sub = Ev::new();
+        sub.dir = path.parent().map(Path::to_path_buf);
+        sub.chain = self.chain.clone();
+        sub.chain.push(path);
+        let names: Vec<String> = over.iter().map(|(n, ..)| n.clone()).collect();
+        sub.overrides = over.into_iter().map(|(n, v, s)| (n, (v, s))).collect();
+        let mut scene = sub.run_items((*items).clone());
+        let mut failed = false;
+        for d in scene.diagnostics.drain(..) {
+            if d.severity == pm_core::Severity::Error {
+                failed = true;
+                self.diags.push(Diagnostic::error(
+                    format!("in import \"{file}\" line {}: {}", line_of(&source, d.span), d.message),
+                    call_span,
+                ));
+            }
+        }
+        for n in &names {
+            if !scene.params.iter().any(|p| &p.name == n) {
+                failed = true;
+                let have: Vec<&str> = scene.params.iter().map(|p| p.name.as_str()).collect();
+                self.diags.push(Diagnostic::error(
+                    format!("import \"{file}\" has no param `{n}` (it has: {})", if have.is_empty() { "none".into() } else { have.join(", ") }),
+                    call_span,
+                ));
+            }
+        }
+        if failed {
+            self.import_cache.insert(key, V::Poison);
+            return Err(Fail::Silent);
+        }
+        let scale = scene.unit.to_mm() / self.unit.to_mm();
+        let v = V::Node(crate::asm::scene_to_node(&c.name, &scene, scale));
+        self.import_cache.insert(key, v.clone());
+        Ok(v)
     }
 
     fn drawing(&mut self, d: &DrawingAst) -> Option<DrawingSpec> {
@@ -505,6 +692,25 @@ impl Ev {
         }
         Ok(())
     }
+}
+
+fn kind_word(k: &ParamKind) -> &'static str {
+    match k {
+        ParamKind::Number { .. } => "a number",
+        ParamKind::Bool => "a bool",
+        ParamKind::Choice(_) => "a choice",
+        ParamKind::Text => "text",
+    }
+}
+
+fn short_name(p: &Path) -> String {
+    p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| p.display().to_string())
+}
+
+fn line_of(src: &str, span: Span) -> usize {
+    let upto = span.start.min(src.len());
+    let upto = (0..=upto).rev().find(|i| src.is_char_boundary(*i)).unwrap_or(0);
+    src[..upto].matches('\n').count() + 1
 }
 
 fn builtins_lev(a: &str, b: &str) -> usize {

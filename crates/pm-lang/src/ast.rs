@@ -144,5 +144,7 @@ pub enum Item {
     Let { name: NameRef, expr: Expr },
     Fn(FnAst),
     Part { name: NameRef, expr: Expr },
+    Assembly { name: NameRef, expr: Expr },
+    Import { file: NameRef, alias: NameRef },
     Drawing(DrawingAst),
 }

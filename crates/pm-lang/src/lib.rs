@@ -2,6 +2,7 @@
 //! signatures are fixed; the body is owned by the language thread. Spec: docs/lang.md.
 use pm_core::{Diagnostic, Scene, Span, Value};
 
+mod asm;
 mod ast;
 mod builtins;
 mod doc;
@@ -16,8 +17,13 @@ pub const REFERENCE: &str = include_str!("../../../docs/lang.md");
 
 /// Evaluate a model. Never panics; problems land in `Scene::diagnostics` with line/col filled.
 pub fn eval(source: &str) -> Scene {
+    eval_at(source, None)
+}
+
+fn eval_checked(source: &str, dir: Option<&std::path::Path>) -> Scene {
     let src = source.to_string();
-    let r = std::panic::catch_unwind(move || eval_inner(&src));
+    let dir = dir.map(std::path::Path::to_path_buf);
+    let r = std::panic::catch_unwind(move || eval_inner(&src, dir));
     let mut scene = r.unwrap_or_else(|_| Scene {
         diagnostics: vec![Diagnostic::error("internal error in the Pmod evaluator", Span::default())],
         ..Scene::default()
@@ -26,10 +32,12 @@ pub fn eval(source: &str) -> Scene {
     scene
 }
 
-fn eval_inner(source: &str) -> Scene {
+fn eval_inner(source: &str, dir: Option<std::path::PathBuf>) -> Scene {
     let mut diags = Vec::new();
     let items = parser::parse(source, &mut diags);
-    let mut scene = eval::Ev::new().run(items);
+    let mut ev = eval::Ev::new();
+    ev.dir = dir;
+    let mut scene = ev.run(items);
     diags.append(&mut scene.diagnostics);
     diags.sort_by_key(|d| d.span.start);
     scene.diagnostics = diags;
@@ -101,8 +109,7 @@ pub fn set_param(source: &str, name: &str, value: &Value) -> Result<String, Stri
 
 /// Evaluate with a base directory for `import "file.pmod"` (relative paths resolve against it).
 pub fn eval_at(source: &str, dir: Option<&std::path::Path>) -> Scene {
-    let _ = dir;
-    eval(source)
+    eval_checked(source, dir)
 }
 
 /// Every `let name = sketch { }` in the source as an editable doc, solved with the current params.

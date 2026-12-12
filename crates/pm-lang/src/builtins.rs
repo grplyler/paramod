@@ -7,7 +7,7 @@ pub const BUILTINS: &[&str] = &[
     "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sqrt", "abs", "min", "max", "floor", "ceil", "round",
     "lerp", "clamp", "sum", "len", "str", "box", "cyl", "cone", "sphere", "torus", "extrude", "revolve", "rect",
     "circle", "polygon", "slot", "ngon", "offset", "move", "rot", "scale", "mirror", "union", "diff", "inter",
-    "linear", "polar", "grid", "fillet", "shell", "blend", "color", "material",
+    "linear", "polar", "grid", "fillet", "shell", "blend", "color", "material", "comp", "asm", "bbox", "on",
 ];
 
 pub fn fmt_num(v: f64) -> String {
@@ -250,6 +250,9 @@ fn rot_xyz(x: f64, y: f64, z: f64) -> DAffine3 {
 }
 
 fn transform(v: V, m3: DAffine3, m2: Option<DAffine2>, span: Span, what: &str) -> R<V> {
+    if crate::asm::is_nodeish(&v) {
+        return Ok(crate::asm::place(v, m3));
+    }
     match v {
         V::Solid(mut s) => {
             s.shape = t3(s.shape, m3);
@@ -265,6 +268,11 @@ fn transform(v: V, m3: DAffine3, m2: Option<DAffine2>, span: Span, what: &str) -
 }
 
 fn copies(v: V, mats: Vec<(DAffine3, DAffine2)>, span: Span) -> R<V> {
+    if crate::asm::is_nodeish(&v) {
+        // Instances, not a union: every copy shares the definition.
+        let items: Vec<V> = mats.iter().map(|(m, _)| crate::asm::place(v.clone(), *m)).collect();
+        return Ok(V::List(items));
+    }
     match v {
         V::Solid(s) => {
             let shapes: Vec<Shape> = mats.iter().map(|(m, _)| t3(s.shape.clone(), *m)).collect();
@@ -822,6 +830,7 @@ pub fn call(name: &str, args: Args) -> R<V> {
             });
             Ok(V::Solid(s))
         }
+        "comp" | "asm" | "bbox" | "on" => crate::asm::call(name, args),
         _ => err(span, format!("unknown function `{name}`")),
     }
 }

@@ -44,7 +44,7 @@ pub struct Token {
     pub span: Span,
 }
 
-const TOP_KEYWORDS: [&str; 6] = ["unit", "param", "let", "fn", "part", "drawing"];
+const TOP_KEYWORDS: [&str; 8] = ["unit", "param", "let", "fn", "part", "assembly", "import", "drawing"];
 
 pub fn describe(t: &T) -> String {
     match t {

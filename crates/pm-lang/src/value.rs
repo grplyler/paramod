@@ -1,12 +1,51 @@
 //! Runtime values and argument binding.
+use glam::DAffine3;
 use pm_core::{Diagnostic, Material, Profile, Shape, Span};
 use std::collections::HashMap;
+use std::rc::Rc;
 
 #[derive(Clone, Debug)]
 pub struct Solid {
     pub shape: Shape,
     pub color: Option<[f32; 4]>,
     pub material: Option<Material>,
+}
+
+/// One placeable thing: an instance of a component, or a sub-assembly of them. `xf` places it in
+/// its parent. A bare `comp(..)` value is an instance at the identity placement.
+#[derive(Clone, Debug)]
+pub enum Node {
+    Inst(Inst),
+    Asm(AsmNode),
+}
+
+/// The shared definition (`inner`, `def`, look) plus this instance's placement.
+#[derive(Clone, Debug)]
+pub struct Inst {
+    pub def: String,
+    pub inner: Rc<Shape>,
+    pub color: [f32; 4],
+    pub material: Material,
+    pub xf: DAffine3,
+}
+
+#[derive(Clone, Debug)]
+pub struct AsmNode {
+    pub name: String,
+    pub children: Vec<Node>,
+    pub xf: DAffine3,
+}
+
+impl Node {
+    /// This node moved by `m` (applied after its current placement).
+    pub fn placed(&self, m: DAffine3) -> Node {
+        let mut n = self.clone();
+        match &mut n {
+            Node::Inst(i) => i.xf = m * i.xf,
+            Node::Asm(a) => a.xf = m * a.xf,
+        }
+        n
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -20,6 +59,8 @@ pub enum V {
     /// A profile from `sketch on <plane> offset <d> { }`: extrude and revolve start at its plane;
     /// every other use treats it as a plain `Prof` (the plane is dropped by `V::unplaced`).
     Placed(Profile, pm_core::SketchPlane, f64),
+    /// A component instance or assembly (see `Node`).
+    Node(Node),
     /// A binding whose definition failed; its error was already reported, so uses stay silent.
     Poison,
 }
@@ -54,6 +95,8 @@ pub fn type_name(v: &V) -> &'static str {
         V::List(_) => "a list",
         V::Solid(_) => "a solid",
         V::Prof(_) | V::Placed(..) => "a 2D profile",
+        V::Node(Node::Inst(_)) => "a component",
+        V::Node(Node::Asm(_)) => "an assembly",
         V::Poison => "an invalid value",
     }
 }
@@ -188,6 +231,7 @@ impl Bound {
             V::Solid(x) => Ok(x),
             V::Poison => Err(Fail::Silent),
             V::Prof(_) | V::Placed(..) => err(s, format!("`{k}` must be a 3D solid, got a 2D profile (use extrude or revolve first)")),
+            V::Node(_) => err(s, format!("`{k}` must be a solid, got a component or assembly (build the solid first, then wrap it with comp)")),
             o => err(s, format!("`{k}` must be a solid, got {}", type_name(&o))),
         }
     }

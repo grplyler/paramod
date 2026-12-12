@@ -147,7 +147,7 @@ impl Parser {
             T::Ident(s) => (s, self.span()),
             other => {
                 return Err(PErr(
-                    format!("expected an item (unit, param, let, fn, part, drawing), found {}", describe(&other)),
+                    format!("expected an item (unit, param, let, fn, part, assembly, import, drawing), found {}", describe(&other)),
                     self.span(),
                 ));
             }
@@ -182,9 +182,23 @@ impl Parser {
                 let expr = self.expr()?;
                 Ok(Item::Part { name, expr })
             }
+            "assembly" => {
+                self.bump();
+                let name = self.string("an assembly name in quotes")?;
+                self.expect(&T::Eq)?;
+                let expr = self.expr()?;
+                Ok(Item::Assembly { name, expr })
+            }
+            "import" => {
+                self.bump();
+                let file = self.string("a file name in quotes")?;
+                self.expect_word("as")?;
+                let alias = self.ident("a name for the imported model")?;
+                Ok(Item::Import { file, alias })
+            }
             "drawing" => self.drawing(),
             other => Err(PErr(
-                format!("expected an item (unit, param, let, fn, part, drawing), found `{other}`"),
+                format!("expected an item (unit, param, let, fn, part, assembly, import, drawing), found `{other}`"),
                 span,
             )),
         }

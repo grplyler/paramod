@@ -18,6 +18,8 @@ param style  = "round" in ["round", "square"] "Corner style"   // choice
 let wall = 3                              // constant; may use params and earlier lets
 fn rib(l, h, t = wall) = polygon([[0,0],[l,0],[0,h]]) |> extrude(t)
 part "body" = EXPR                        // a named output solid; any number of parts
+import "bolt.pmod" as bolt                // another model, see Components and assemblies
+assembly "table" = [ ... ]                // a tree of placed components, see below
 drawing "body" { ... }                    // see Drawings
 ```
 
@@ -125,6 +127,46 @@ turns around the sketch's v axis (its u coordinate is the radius). A sketch valu
 everywhere else (`+ - &`, `offset`, `move`, ...), where its plane is ignored. A sketch without `on`
 lies in the XY plane at offset 0.
 
+## Components and assemblies
+
+```
+import "bolt.pmod" as bolt                  // another model; relative to this file
+
+let top = comp("top", box(width, depth, 20) |> move(0, 0, height))
+let leg = comp("leg", cyl(d = 40, h = height))
+let m8  = bolt(d = 8, len = 30)             // the imported model with params overridden
+
+assembly "table" = [
+  top,
+  leg |> grid(2, 2, width - 80, depth - 80) |> move(40, 40, 0),   // 4 instances, one definition
+  [for i in 0..4: m8 |> on(top, side = "top") |> move(20 + i * 50, 20, 0)],
+]
+```
+
+- `comp(name, solid)` makes a component: a named solid that can be placed many times. Colour and
+  material come from the solid. Components are not solids: they take placement, not booleans.
+- `move`, `rot`, `scale`, `mirror` on a component (or an assembly value) place an instance; the
+  definition is shared. `linear`, `polar`, `grid` on a component give a list of instances, not a
+  union; transforms and patterns also apply to a list of instances.
+- `asm(name, [children])` groups components, instances and other assemblies into a sub-assembly
+  value that can itself be placed and patterned. Nested lists are flattened.
+- `import "file.pmod" as name` binds a function: `name(param = value, ...)` evaluates that file
+  with the overrides (by name only) and returns its parts and assemblies as one assembly value
+  called `name`; a file that is just one `assembly` gives that assembly's children directly. The
+  path is relative to the importing file's folder, a file's own `unit` is converted to ours, and a
+  missing file, a bad override, an error inside the file or an import cycle is a diagnostic (the rest
+  of the file still evaluates). Calls with the same overrides are evaluated once.
+- Top level `assembly "name" = [children]` outputs the tree. Each instance becomes a `Part` whose
+  shape is `Transform(placement, definition)`, `path` is the assembly names above it and `def` is
+  the component name. Instances are named after the component, numbered when repeated among the
+  same parent ("leg 1".."leg 4"); a sub-assembly placed more than once is numbered the same way
+  ("caster 1", "caster 2"). Parts and assemblies can sit in one file.
+- Placement helpers, plain expressions so they follow params: `bbox(s)` returns
+  `[min, max, size, center]` (each `[x, y, z]`) of a solid, component, assembly or list of them;
+  `on(s, target, side = "top", offset = 0)` moves `s` so it sits centred against that side of
+  `target` (`top bottom left right front back`), touching, plus `offset` away from it. `s` can be a
+  solid, a component or an assembly.
+
 ## Drawings
 
 ```
@@ -143,7 +185,10 @@ drawing "bracket" {
 Views are `front back left right top bottom iso`. Dimensions are placed automatically.
 A view may carry modifiers after its name: `hidden` (dashed hidden lines), `nodims`,
 `label "PLAN"`, `scale 1:4`. Titles and notes are string expressions, so `note "Width " + width`
-works. `scale 1:2` means paper:model (stored as 0.5). The drawing's name is the part it shows.
+works. `scale 1:2` means paper:model (stored as 0.5). The drawing's name is what it shows: a part,
+a component (one definition, alone), or an assembly (every instance beneath it, with a parts list
+of item, name and quantity). A name that matches none of them is a warning; an assembly placed
+several times is named per instance (`"caster 1"`).
 
 ## Example
 
@@ -162,43 +207,3 @@ part "bracket" = (plate - row) |> color("#b8bec9") |> material("metal")
 
 drawing "bracket" { sheet A3; view front; view top; view iso; section A y = depth / 2 }
 ```
-
-## v1 additions (contract T20: implement, then fold into the sections above)
-
-### Components and assemblies
-
-```
-import "bolt.pmod" as bolt                  // another model; relative to this file
-
-let top = comp("top", box(width, depth, 20) |> move(0, 0, height))
-let leg = comp("leg", cyl(d = 40, h = height))
-let m8  = bolt(d = 8, len = 30)             // the imported model with params overridden
-
-assembly "table" = [
-  top,
-  leg |> grid(2, 2, width - 80, depth - 80) |> move(40, 40, 0),   // 4 instances, one definition
-  [for i in 0..4: m8 |> on(top, side = "top") |> move(20 + i * 50, 20, 0)],
-]
-```
-
-- `comp(name, solid)` makes a component: a named solid that can be placed many times. Colour and
-  material come from the solid.
-- `move`, `rot`, `mirror` on a component (or an assembly value) place an instance; the definition is
-  shared. `linear`, `polar`, `grid` on a component give a list of instances, not a union.
-- `asm(name, [children])` groups components, instances and other assemblies into a sub-assembly
-  value that can itself be placed and patterned. Nested lists are flattened.
-- `import "file.pmod" as name` binds a function: `name(param = value, ...)` evaluates that file with
-  the overrides and returns its parts and assemblies as one assembly value called `name`.
-- Top level `assembly "name" = [children]` outputs the tree. Each instance becomes a `Part` whose
-  shape is `Transform(placement, definition)`, `path` is the assembly names above it and `def` is the
-  component name; instance names are the component name, numbered when repeated ("leg 1".."leg 4").
-  `part` still works beside it for single solids.
-- Placement helpers, all plain expressions so they follow params: `bbox(s)` returns
-  `[min, max, size, center]` (each `[x, y, z]`) of a solid, component or assembly;
-  `on(s, target, side = "top", offset = 0)` moves `s` so it sits centred against that side of
-  `target` (`top bottom left right front back`), touching, plus `offset`.
-
-### Drawings of assemblies
-
-A `drawing` named after an assembly shows the whole assembly and gets a parts list (item, name,
-quantity). Named after a component, it shows that component's definition alone.
