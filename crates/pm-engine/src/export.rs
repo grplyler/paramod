@@ -71,12 +71,11 @@ impl Engine {
         let count = chosen.len();
         let mut sheets = Vec::new();
         for (i, spec) in chosen.into_iter().enumerate() {
-            // a drawing shows the part it is named after; if none matches (default sheet), everything
-            let named: Vec<_> = self.meshes.iter().filter(|m| m.name == spec.name && !m.mesh.is_empty()).cloned().collect();
-            let shown: &[pm_core::PartMesh] = if named.is_empty() { &self.meshes } else { &named };
+            let (shown, bom) = self.drawn(&spec.name);
+            let shown: &[pm_core::PartMesh] = &shown;
             let views: Vec<_> = spec.views.iter().map(|v| pm_draft::project(shown, v)).collect();
             let approx = shown.iter().any(|m| m.backend != pm_core::Backend::Brep && !m.mesh.is_empty());
-            let meta = SheetMeta { project: project.clone(), date: date.clone(), unit: self.built_scene.unit, sheet_no: i + 1, sheet_count: count, approx, bom: vec![] };
+            let meta = SheetMeta { project: project.clone(), date: date.clone(), unit: self.built_scene.unit, sheet_no: i + 1, sheet_count: count, approx, bom };
             if approx {
                 let mut spec = spec.clone();
                 spec.notes.push("Dimensions approximate (meshed geometry)".into());
@@ -86,6 +85,54 @@ impl Engine {
             }
         }
         Ok(sheets)
+    }
+
+    /// What a drawing named `name` shows, and its parts list. An assembly name shows every instance
+    /// beneath it (one line per definition in the list); a component name shows that one definition
+    /// at the origin; a plain part name shows that part; anything else (the default sheet) shows
+    /// everything, with a parts list when the model has assemblies.
+    pub(crate) fn drawn(&self, name: &str) -> (Vec<pm_core::PartMesh>, Vec<pm_sheet::BomRow>) {
+        let parts = &self.built_scene.parts;
+        let live = |i: usize| !self.meshes[i].mesh.is_empty();
+        let indices: Vec<usize> = (0..parts.len()).filter(|&i| live(i)).collect();
+        let under: Vec<usize> = indices.iter().copied().filter(|&i| parts[i].path.iter().any(|a| a == name)).collect();
+        let (shown, list): (Vec<pm_core::PartMesh>, Vec<usize>) = if !under.is_empty() {
+            (under.iter().map(|&i| self.meshes[i].clone()).collect(), under)
+        } else if let Some(&i) = indices.iter().find(|&&i| !parts[i].path.is_empty() && parts[i].def == name) {
+            // one definition, in its own coordinates
+            let inst = &self.insts[i];
+            let pm = pm_core::PartMesh { mesh: inst.def.mesh.clone(), name: name.into(), ..self.meshes[i].clone() };
+            (vec![pm], vec![])
+        } else if let Some(&i) = indices.iter().find(|&&i| parts[i].name == name) {
+            (vec![self.meshes[i].clone()], vec![])
+        } else {
+            let all: Vec<_> = indices.iter().map(|&i| self.meshes[i].clone()).collect();
+            let asm = indices.iter().any(|&i| !parts[i].path.is_empty());
+            (all, if asm { indices } else { vec![] })
+        };
+        (shown, self.bom(&list))
+    }
+
+    /// Parts list: instances of one definition (same `def`, same inner shape) are one row.
+    fn bom(&self, list: &[usize]) -> Vec<pm_sheet::BomRow> {
+        let mut rows: Vec<(String, *const crate::mesher::Def, pm_sheet::BomRow)> = vec![];
+        let num = |v: f32| {
+            let t = format!("{:.2}", v);
+            t.trim_end_matches('0').trim_end_matches('.').to_string()
+        };
+        for &i in list {
+            let p = &self.built_scene.parts[i];
+            let name = if p.def.is_empty() { p.name.clone() } else { p.def.clone() };
+            let ptr = std::sync::Arc::as_ptr(&self.insts[i].def);
+            if let Some(r) = rows.iter_mut().find(|(n, d, _)| *n == name && *d == ptr) {
+                r.2.qty += 1;
+                continue;
+            }
+            let size = self.insts[i].def.mesh.aabb().map(|b| (0..3).map(|k| num(b.max[k] - b.min[k])).collect::<Vec<_>>().join(" x ")).unwrap_or_default();
+            let material = format!("{:?}", p.material).to_lowercase();
+            rows.push((name.clone(), ptr, pm_sheet::BomRow { item: rows.len() + 1, name, qty: 1, material, size }));
+        }
+        rows.into_iter().map(|r| r.2).collect()
     }
 
     pub fn svg_sheets(&self, drawing: Option<&str>) -> anyhow::Result<Vec<String>> {

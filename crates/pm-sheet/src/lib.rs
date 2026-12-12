@@ -3,6 +3,7 @@
 use pm_core::{DimMode, DraftStyle, DrawingSpec, SectionAxis, Unit, ViewGeom, ViewKind};
 use std::collections::{BTreeMap, HashSet};
 
+mod bom;
 mod canvas;
 mod dim;
 mod fmt;
@@ -183,19 +184,21 @@ fn centre_of(vps: &[VP], pl: &Placement, v: &VP) -> (f64, f64) {
 }
 
 /// True when a view (with its dimension margins) would run into the notes box.
-fn notes_hit(vps: &[VP], area: &Rect, notes: Option<&Rect>) -> bool {
-    let Some(n) = notes else { return false };
+fn notes_hit(vps: &[VP], area: &Rect, notes: &[Rect]) -> bool {
+    if notes.is_empty() {
+        return false;
+    }
     let pl = place(vps, area);
     vps.iter().any(|v| {
         let (cx, cy) = centre_of(vps, &pl, v);
         let r = Rect { x0: cx - v.w / 2.0 - v.ml, y0: cy - v.h / 2.0 - v.mb, x1: cx + v.w / 2.0 + v.mr, y1: cy + v.h / 2.0 + v.mt };
-        r.overlaps(&n.grow(2.0))
+        notes.iter().any(|n| r.overlaps(&n.grow(2.0)))
     })
 }
 
 /// Put the views without a standard slot where the whole block is smallest; `None` when even the
 /// best arrangement does not fit at these scales.
-fn pack(vs: &[&ViewGeom], ratios: &[f64], pads: &[(f64, f64)], umm: f64, area: &Rect, notes: Option<&Rect>) -> Option<Vec<(i32, i32)>> {
+fn pack(vs: &[&ViewGeom], ratios: &[f64], pads: &[(f64, f64)], umm: f64, area: &Rect, notes: &[Rect]) -> Option<Vec<(i32, i32)>> {
     let (aw, ah) = (area.x1 - area.x0, area.y1 - area.y0);
     let fixed = fixed_slots(vs);
     let mut placed: Vec<Option<(i32, i32)>> = fixed.clone();
@@ -569,13 +572,28 @@ pub fn layout(spec: &DrawingSpec, views: &[ViewGeom], meta: &SheetMeta) -> Sheet
     let (nfs, npitch) = (2.8 * nscale, 4.0 * nscale);
     let note_lines: Vec<Vec<String>> = spec.notes.iter().map(|n| wrap(n, notes_w - 10.0 * nscale, nfs)).collect();
     let notes_h = 8.0 * nscale + 5.0 * nscale + note_lines.iter().map(|l| l.len() as f64 * npitch + 1.5 * nscale).sum::<f64>() - 2.0;
-    let notes_rect = has_notes.then(|| Rect { x0: right - notes_w, y0: area.y0, x1: right, y1: area.y0 + notes_h });
+    // the parts list (assembly drawings) sits right above the title block, the notes above it
+    let table = bom::plan(&meta.bom, nscale, (w * 0.5).max(150.0).min(right - area.x0), (area.y1 - area.y0) * 0.5);
+    let bom_rect = table.as_ref().map(|t| t.rect(right, area.y0));
+    let notes_y0 = bom_rect.map_or(area.y0, |r| r.y1 + 3.0);
+    let notes_rect = has_notes.then(|| Rect { x0: right - notes_w, y0: notes_y0, x1: right, y1: notes_y0 + notes_h });
+    let keepouts: Vec<Rect> = bom_rect.into_iter().chain(notes_rect).collect();
     let (aw, ah) = (area.x1 - area.x0, area.y1 - area.y0);
     let mut cv = Canvas::new(area);
+    if let Some(r) = bom_rect {
+        cv.block(r, "parts list");
+    }
     if let Some(r) = notes_rect {
         cv.block(r, "notes");
     }
     let mut lint: Vec<String> = vec![];
+    if let Some(t) = &table {
+        if t.truncated {
+            lint.push("parts list does not fit the sheet and was cut short".into());
+        }
+    } else if meta.bom.len() >= 2 {
+        lint.push("parts list does not fit the sheet and was left out".into());
+    }
 
     // ---- choose views, slots and the sheet scale
     let vs: Vec<&ViewGeom> = views.iter().filter(|g| valid(g)).collect();
@@ -607,7 +625,7 @@ pub fn layout(spec: &DrawingSpec, views: &[ViewGeom], meta: &SheetMeta) -> Sheet
         let iso_opts: Vec<f64> = if has_iso && spec.scale.is_none() { umm_scales[si..].to_vec() } else { vec![r] };
         for ri in iso_opts {
             let ratios = ratios_for(r, ri);
-            if let Some(slots) = pack(&vs, &ratios, &pads, umm, &area, notes_rect.as_ref()) {
+            if let Some(slots) = pack(&vs, &ratios, &pads, umm, &area, &keepouts) {
                 chosen = Some((r, ratios, slots));
                 break 'search;
             }
@@ -817,7 +835,7 @@ pub fn layout(spec: &DrawingSpec, views: &[ViewGeom], meta: &SheetMeta) -> Sheet
     if has_notes {
         let nx0 = right - notes_w;
         let nx1 = right;
-        let ntop = area.y0 + notes_h;
+        let ntop = notes_y0 + notes_h;
         let mut ny = ntop;
         let (fs, pitch) = (2.8 * nscale, 4.0 * nscale);
         cv.line([nx0, ny], [nx1, ny], 0.35, SOLID, 0.0, false);
@@ -839,6 +857,24 @@ pub fn layout(spec: &DrawingSpec, views: &[ViewGeom], meta: &SheetMeta) -> Sheet
         cv.line([nx0, ny + 2.0], [nx1, ny + 2.0], 0.35, SOLID, 0.0, false);
         cv.line([nx0, ntop], [nx0, ny + 2.0], 0.35, SOLID, 0.0, false);
         cv.line([nx1, ntop], [nx1, ny + 2.0], 0.35, SOLID, 0.0, false);
+    }
+
+    // ---- parts list and item balloons on the pictorial view when they fit
+    if let Some(t) = &table {
+        t.draw(&mut cv, right, area.y0);
+        let iso = vps.iter().find(|v| v.g.spec.kind == ViewKind::Iso);
+        if let Some(v) = iso {
+            let (cx, cy) = centre_of(&vps, &pl, v);
+            let g = v.g;
+            let mid = (g.min + g.max) / 2.0;
+            let map = |p: glam::DVec2| -> P { [cx + (p.x - mid.x) * v.sf, cy + (p.y - mid.y) * v.sf] };
+            let edges: Vec<(P, P)> = g.visible.iter().map(|s| (map(s[0]), map(s[1]))).collect();
+            let body = Rect { x0: cx - v.w / 2.0, y0: cy - v.h / 2.0, x1: cx + v.w / 2.0, y1: cy + v.h / 2.0 };
+            let items: Vec<usize> = meta.bom.iter().take(t.rows()).map(|r| r.item).collect();
+            if !bom::balloons(&mut cv, &items, body, &edges) {
+                // too crowded to label: the table alone identifies the parts
+            }
+        }
     }
 
     cv.finish();

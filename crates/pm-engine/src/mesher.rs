@@ -1,12 +1,70 @@
-//! Per-part meshing: exact B-rep first, SDF fallback, panic guards.
-use pm_core::{Backend, Mesh, Part, PartMesh};
+//! Per-definition meshing: exact B-rep first, SDF fallback, panic guards, and a cache keyed by the
+//! definition (a part's shape with its outer `Transform` peeled off) so an instance costs one mesh
+//! transform and an unchanged definition is never rebuilt.
+use glam::{DAffine3, DVec3};
 use pm_brep::Brep;
+use pm_core::{Backend, Mesh, Part, PartMesh, Shape};
+use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
+
+/// A built definition: the untransformed mesh (and exact solid when there is one).
+pub struct Def {
+    pub mesh: Mesh,
+    pub backend: Backend,
+    pub brep: Option<Brep>,
+    /// Why the exact build was not used or the mesh is empty (raw reason, no part name).
+    pub note: Option<String>,
+}
+
+/// One part of the scene: its shared definition and where it sits.
+#[derive(Clone)]
+pub struct Inst {
+    pub def: Arc<Def>,
+    pub xf: DAffine3,
+}
+
+impl Inst {
+    pub fn is_identity(&self) -> bool {
+        self.xf == DAffine3::IDENTITY
+    }
+}
+
+pub struct Entry {
+    def: Arc<Def>,
+    used: u64,
+}
+
+/// Definitions built so far, keyed by `key`. Entries unused for a few builds are dropped.
+#[derive(Default)]
+pub struct Cache {
+    map: HashMap<String, Entry>,
+    /// Number of definitions meshed (cache misses) since creation.
+    pub builds: usize,
+    generation: u64,
+}
+
+const KEEP_GENERATIONS: u64 = 8;
+const MAX_ENTRIES: usize = 512;
 
 pub struct Built {
     pub pm: PartMesh,
-    pub brep: Option<Brep>,
+    pub inst: Inst,
     pub warning: Option<String>,
+}
+
+/// Peel nested outer transforms: `(placement, definition)`.
+pub fn peel(shape: &Shape) -> (DAffine3, &Shape) {
+    let (mut xf, mut s) = (DAffine3::IDENTITY, shape);
+    while let Shape::Transform(m, c) = s {
+        xf *= *m;
+        s = c;
+    }
+    (xf, s)
+}
+
+pub fn key(inner: &Shape) -> String {
+    format!("{inner:?}")
 }
 
 fn panic_msg(e: &(dyn std::any::Any + Send)) -> String {
@@ -17,63 +75,132 @@ fn sane(m: &Mesh) -> bool {
     !m.is_empty() && m.positions.iter().all(|p| p.iter().all(|c| c.is_finite()))
 }
 
-fn one(index: usize, part: &Part) -> Built {
-    let mut warning = None;
+fn build_def(shape: &Shape) -> Def {
+    let mut note = None;
     let mut result: Option<(Mesh, Backend, Option<Brep>)> = None;
-    if !part.shape.needs_sdf() {
-        let tol = pm_sdf::bounds(&part.shape).map(|(lo, hi)| ((hi - lo).length() / 2000.0).max(1e-6)).unwrap_or(0.01);
-        match pm_brep::build(&part.shape) {
+    if !shape.needs_sdf() {
+        let tol = pm_sdf::bounds(shape).map(|(lo, hi)| ((hi - lo).length() / 2000.0).max(1e-6)).unwrap_or(0.01);
+        match pm_brep::build(shape) {
             Ok(b) => {
                 let m = catch_unwind(AssertUnwindSafe(|| pm_brep::tessellate(&b, tol))).unwrap_or_default();
                 if sane(&m) {
                     result = Some((m, Backend::Brep, Some(b)));
                 } else {
-                    warning = Some("B-rep tessellation was empty; used the SDF mesher".to_string());
+                    note = Some("B-rep tessellation was empty; used the SDF mesher".to_string());
                 }
             }
-            Err(e) => warning = Some(format!("exact B-rep build failed ({e}); used the SDF mesher, STEP will be faceted")),
+            Err(e) => note = Some(format!("exact B-rep build failed ({e}); used the SDF mesher, STEP will be faceted")),
         }
     }
     let (mesh, backend, brep) = result.unwrap_or_else(|| {
-        let m = catch_unwind(AssertUnwindSafe(|| pm_sdf::mesh(&part.shape, &pm_sdf::MeshOptions::default())))
-            .map_err(|e| warning = Some(format!("SDF mesher panicked: {}", panic_msg(&*e))))
+        let m = catch_unwind(AssertUnwindSafe(|| pm_sdf::mesh(shape, &pm_sdf::MeshOptions::default())))
+            .map_err(|e| note = Some(format!("SDF mesher panicked: {}", panic_msg(&*e))))
             .unwrap_or_default();
         (m, Backend::Sdf, None)
     });
     // Only an SDF-only shape needs no explanation for using the SDF backend.
-    if part.shape.needs_sdf() {
-        warning = None;
+    if shape.needs_sdf() && !mesh.is_empty() {
+        note = None;
     }
-    let warning = if mesh.is_empty() {
-        Some(format!("part `{}` produced no geometry{}", part.name, warning.map(|w| format!(" ({w})")).unwrap_or_default()))
-    } else {
-        warning.map(|w| format!("part `{}`: {w}", part.name))
-    };
-    Built { pm: PartMesh { part: index, name: part.name.clone(), mesh, backend, color: part.color, material: part.material }, brep, warning }
+    Def { mesh, backend, brep, note }
 }
 
-/// Mesh every part, in parallel, never panicking.
-pub fn build_all(parts: &[Part]) -> Vec<Built> {
-    std::thread::scope(|s| {
-        let handles: Vec<_> = parts
+/// The mesh moved by `xf` (normals by the inverse transpose, winding flipped under a mirror).
+pub fn place(m: &Mesh, xf: &DAffine3) -> Mesh {
+    if *xf == DAffine3::IDENTITY {
+        return m.clone();
+    }
+    let p = |v: &[f32; 3]| {
+        let r = xf.transform_point3(DVec3::new(v[0] as f64, v[1] as f64, v[2] as f64));
+        [r.x as f32, r.y as f32, r.z as f32]
+    };
+    let nm = xf.matrix3.inverse().transpose();
+    let n = |v: &[f32; 3]| {
+        let r = (nm * DVec3::new(v[0] as f64, v[1] as f64, v[2] as f64)).normalize_or_zero();
+        [r.x as f32, r.y as f32, r.z as f32]
+    };
+    let mut indices = m.indices.clone();
+    if xf.matrix3.determinant() < 0.0 {
+        for t in indices.chunks_exact_mut(3) {
+            t.swap(1, 2);
+        }
+    }
+    Mesh {
+        positions: m.positions.iter().map(p).collect(),
+        normals: m.normals.iter().map(n).collect(),
+        indices,
+        edges: m.edges.iter().map(|e| [p(&e[0]), p(&e[1])]).collect(),
+    }
+}
+
+fn warn_text(part: &Part, def: &Def) -> Option<String> {
+    if def.mesh.is_empty() {
+        Some(format!("part `{}` produced no geometry{}", part.name, def.note.as_ref().map(|w| format!(" ({w})")).unwrap_or_default()))
+    } else {
+        def.note.as_ref().map(|w| format!("part `{}`: {w}", part.name))
+    }
+}
+
+/// Mesh every part: each distinct definition once (in parallel, never panicking), then place it.
+pub fn build_all(parts: &[Part], cache: &mut Cache) -> Vec<Built> {
+    cache.generation += 1;
+    let gen_now = cache.generation;
+    let peeled: Vec<(DAffine3, &Shape, String)> = parts
+        .iter()
+        .map(|p| {
+            let (xf, inner) = peel(&p.shape);
+            (xf, inner, key(inner))
+        })
+        .collect();
+    // distinct missing definitions
+    let mut missing: Vec<(&str, &Shape)> = vec![];
+    for (_, inner, k) in &peeled {
+        if !cache.map.contains_key(k) && !missing.iter().any(|(mk, _)| mk == k) {
+            missing.push((k, inner));
+        }
+    }
+    cache.builds += missing.len();
+    let built: Vec<(String, Def)> = std::thread::scope(|s| {
+        let handles: Vec<_> = missing
             .iter()
-            .enumerate()
-            .map(|(i, p)| std::thread::Builder::new().name("pm-mesh".into()).stack_size(64 << 20).spawn_scoped(s, move || one(i, p)))
+            .map(|(k, shape)| {
+                let shape: &Shape = shape;
+                (k.to_string(), std::thread::Builder::new().name("pm-mesh".into()).stack_size(64 << 20).spawn_scoped(s, move || build_def(shape)))
+            })
             .collect();
         handles
             .into_iter()
-            .zip(parts)
-            .enumerate()
-            .map(|(i, (h, p))| {
+            .map(|(k, h)| {
                 let r = h.map_err(|e| e.to_string()).and_then(|h| h.join().map_err(|e| panic_msg(&*e)));
-                r.unwrap_or_else(|e| Built {
-                    pm: PartMesh { part: i, name: p.name.clone(), mesh: Mesh::default(), backend: Backend::Sdf, color: p.color, material: p.material },
-                    brep: None,
-                    warning: Some(format!("part `{}` failed to build: {e}", p.name)),
-                })
+                let def = r.unwrap_or_else(|e| Def { mesh: Mesh::default(), backend: Backend::Sdf, brep: None, note: Some(format!("failed to build: {e}")) });
+                (k, def)
             })
             .collect()
-    })
+    });
+    for (k, def) in built {
+        cache.map.insert(k, Entry { def: Arc::new(def), used: gen_now });
+    }
+    let mut seen: std::collections::HashSet<*const Def> = Default::default();
+    let out = parts
+        .iter()
+        .enumerate()
+        .zip(peeled)
+        .map(|((i, p), (xf, _, k))| {
+            let e = cache.map.get_mut(&k).expect("definition was just built");
+            e.used = gen_now;
+            let def = e.def.clone();
+            // one warning per definition, on its first instance
+            let warning = if seen.insert(Arc::as_ptr(&def)) { warn_text(p, &def) } else { None };
+            let inst = Inst { def: def.clone(), xf };
+            let pm = PartMesh { part: i, name: p.name.clone(), mesh: place(&def.mesh, &xf), backend: def.backend, color: p.color, material: p.material };
+            Built { pm, inst, warning }
+        })
+        .collect();
+    cache.map.retain(|_, e| gen_now - e.used < KEEP_GENERATIONS);
+    if cache.map.len() > MAX_ENTRIES {
+        cache.map.retain(|_, e| e.used == gen_now);
+    }
+    out
 }
 
 /// Signed volume of a closed triangle mesh.

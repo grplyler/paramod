@@ -40,6 +40,8 @@ pub struct Summary {
     pub bounds_min: [f64; 3],
     pub bounds_max: [f64; 3],
     pub parts: Vec<PartSummary>,
+    /// Assembly tree (empty nodes for a model without assemblies still list every part).
+    pub tree: Vec<TreeNode>,
     pub drawings: Vec<String>,
     pub errors: usize,
     pub warnings: usize,
@@ -48,11 +50,36 @@ pub struct Summary {
 #[derive(Clone, Debug, Default, serde::Serialize)]
 pub struct PartSummary {
     pub name: String,
+    /// Assembly names above this instance (empty for a top-level part).
+    pub path: Vec<String>,
+    /// Component this instance was made from (the part's own name for a plain part).
+    pub def: String,
     /// "brep" or "sdf".
     pub backend: String,
     pub triangles: usize,
     pub size: [f64; 3],
     pub volume: f64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NodeKind {
+    #[default]
+    Assembly,
+    /// A placed component or a plain part: a leaf with a mesh.
+    Instance,
+}
+
+/// One node of the assembly tree for the UI parts list and `describe_model`.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
+pub struct TreeNode {
+    pub name: String,
+    pub kind: NodeKind,
+    /// Index into `Engine::meshes()` / `scene().parts` for an instance.
+    pub part: Option<usize>,
+    /// Component name for an instance.
+    pub def: String,
+    pub children: Vec<TreeNode>,
 }
 
 pub struct Engine {
@@ -62,7 +89,9 @@ pub struct Engine {
     /// The scene `meshes`/`breps` were built from (differs from `scene` while the source has errors).
     built_scene: Scene,
     meshes: Vec<PartMesh>,
-    breps: Vec<Option<pm_brep::Brep>>,
+    /// Per part: its shared definition (mesh, exact solid) and placement.
+    insts: Vec<mesher::Inst>,
+    cache: mesher::Cache,
     revision: u64,
     on_change: Option<Box<dyn Fn(u64) + Send + Sync>>,
 }
@@ -75,7 +104,7 @@ impl Default for Engine {
 
 impl Engine {
     pub fn new() -> Self {
-        Self { source: String::new(), path: None, scene: Scene::default(), built_scene: Scene::default(), meshes: vec![], breps: vec![], revision: 0, on_change: None }
+        Self { source: String::new(), path: None, scene: Scene::default(), built_scene: Scene::default(), meshes: vec![], insts: vec![], cache: Default::default(), revision: 0, on_change: None }
     }
     pub fn shared(self) -> SharedEngine {
         Arc::new(Mutex::new(self))
@@ -102,18 +131,23 @@ impl Engine {
     /// Replace the source, re-evaluate and re-mesh (blocking). Bumps `revision`, fires `on_change`.
     pub fn set_source(&mut self, source: impl Into<String>) {
         self.source = source.into();
-        self.scene = pm_lang::eval(&self.source);
+        let dir = self.path.as_deref().and_then(Path::parent).filter(|d| !d.as_os_str().is_empty());
+        self.scene = pm_lang::eval_at(&self.source, dir);
+        self.rebuild();
+    }
+    /// Mesh `self.scene` (reusing cached definitions), bump `revision`, fire `on_change`.
+    fn rebuild(&mut self) {
         let has_errors = self.scene.diagnostics.iter().any(|d| d.severity == pm_core::Severity::Error);
         // With errors, keep the last good meshes so the viewport never goes blank.
         if !(has_errors && self.meshes.iter().any(|m| !m.mesh.is_empty())) {
-            let built = mesher::build_all(&self.scene.parts);
+            let built = mesher::build_all(&self.scene.parts, &mut self.cache);
             for b in &built {
                 if let Some(w) = &b.warning {
                     self.scene.diagnostics.push(Diagnostic::warning(w.clone(), pm_core::Span::default()));
                 }
             }
             self.meshes = built.iter().map(|b| b.pm.clone()).collect();
-            self.breps = built.into_iter().map(|b| b.brep).collect();
+            self.insts = built.into_iter().map(|b| b.inst).collect();
             self.built_scene = self.scene.clone();
         }
         self.revision += 1;
@@ -167,6 +201,8 @@ impl Engine {
             let _ = any;
             parts.push(PartSummary {
                 name: pm.name.clone(),
+                path: self.built_scene.parts.get(pm.part).map(|p| p.path.clone()).unwrap_or_default(),
+                def: self.built_scene.parts.get(pm.part).map(|p| p.def.clone()).unwrap_or_default(),
                 backend: if pm.backend == pm_core::Backend::Brep { "brep" } else { "sdf" }.into(),
                 triangles: pm.mesh.indices.len() / 3,
                 size,
@@ -183,6 +219,7 @@ impl Engine {
             bounds_min: lo,
             bounds_max: hi,
             parts,
+            tree: self.tree(),
             drawings: self.drawing_names(),
             errors: count(pm_core::Severity::Error),
             warnings: count(pm_core::Severity::Warning),
@@ -196,14 +233,32 @@ impl Engine {
         );
         match format {
             ExportFormat::Step => {
-                let parts: Vec<pm_brep::StepPart> = self
+                // Instances are named by their path ("table/leg 1"). The exact solid is the shared
+                // definition's when the instance sits at the origin, else rebuilt in place.
+                let named: Vec<pm_core::Part> = self
                     .built_scene
                     .parts
                     .iter()
+                    .map(|p| {
+                        let mut p = p.clone();
+                        if !p.path.is_empty() {
+                            p.name = format!("{}/{}", p.path.join("/"), p.name);
+                        }
+                        p
+                    })
+                    .collect();
+                let placed: Vec<Option<pm_brep::Brep>> = self
+                    .insts
+                    .iter()
+                    .zip(&named)
+                    .map(|(i, p)| if i.def.brep.is_some() && !i.is_identity() { pm_brep::build(&p.shape).ok() } else { None })
+                    .collect();
+                let parts: Vec<pm_brep::StepPart> = named
+                    .iter()
                     .zip(&self.meshes)
-                    .zip(&self.breps)
+                    .zip(self.insts.iter().zip(&placed))
                     .filter(|((_, m), _)| !m.mesh.is_empty())
-                    .map(|((part, m), b)| pm_brep::StepPart { part, brep: b.as_ref(), mesh: &m.mesh })
+                    .map(|((part, m), (i, own))| pm_brep::StepPart { part, brep: if i.is_identity() { i.def.brep.as_ref() } else { own.as_ref() }, mesh: &m.mesh })
                     .collect();
                 Ok(pm_brep::write_step(&parts, self.built_scene.unit)?.into_bytes())
             }
@@ -261,6 +316,31 @@ impl Engine {
 /// CONTRACT (T20): sketch and param editing. Every method rewrites the source through pm-lang and
 /// rebuilds, like `set_param`.
 impl Engine {
+    /// The assembly tree: top-level parts and assemblies in source order; each assembly lists its
+    /// sub-assemblies and instances. Instance nodes carry the part index (into `meshes()`).
+    pub fn tree(&self) -> Vec<TreeNode> {
+        fn slot<'a>(nodes: &'a mut Vec<TreeNode>, name: &str) -> &'a mut TreeNode {
+            let at = nodes.iter().position(|n| n.kind == NodeKind::Assembly && n.name == name).unwrap_or_else(|| {
+                nodes.push(TreeNode { name: name.into(), kind: NodeKind::Assembly, ..Default::default() });
+                nodes.len() - 1
+            });
+            &mut nodes[at]
+        }
+        let mut roots: Vec<TreeNode> = vec![];
+        for (i, p) in self.built_scene.parts.iter().enumerate() {
+            let mut level = &mut roots;
+            for a in &p.path {
+                level = &mut slot(level, a).children;
+            }
+            let def = if p.def.is_empty() { p.name.clone() } else { p.def.clone() };
+            level.push(TreeNode { name: p.name.clone(), kind: NodeKind::Instance, part: Some(i), def, children: vec![] });
+        }
+        roots
+    }
+    /// Definitions meshed so far (cache misses); instances and unchanged definitions add nothing.
+    pub fn mesh_builds(&self) -> usize {
+        self.cache.builds
+    }
     pub fn sketches(&self) -> Vec<pm_core::SketchDoc> {
         pm_lang::sketches(self.source())
     }
@@ -297,3 +377,6 @@ impl Engine {
         self.set_source(src);
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -62,7 +62,8 @@ pub fn list() -> Vec<ToolSpec> {
             input_schema: json!({"type": "object", "properties": {"values": {"type": "object", "description": "Map of param name to new value", "additionalProperties": {"type": ["number", "boolean", "string"]}}}, "required": ["values"]}),
             mutates: true,
         },
-        ToolSpec { name: "describe_model", description: "Summary JSON of the built model: unit, bounds, parts (backend brep/sdf, size, volume), drawings, error counts.", input_schema: none(), mutates: false },
+        ToolSpec { name: "describe_model", description: "Summary JSON of the built model: unit, bounds, parts (path, def, backend brep/sdf, size, volume), drawings, error counts; for models with assemblies also the assembly tree with the part index of each instance.", input_schema: none(), mutates: false },
+        ToolSpec { name: "list_sketches", description: "Every `let x = sketch { }` in the model as an editable JSON document: plane, points, entities, constraints (with their expressions and evaluated values) and the solver result (dof, converged, closed, message).", input_schema: none(), mutates: false },
         ToolSpec {
             name: "render_view",
             description: "Shaded PNG of the model from a preset view, to check the geometry visually.",
@@ -177,6 +178,28 @@ fn param_json(p: &pm_core::Param) -> Json {
     o
 }
 
+/// Indented tree text; empty when the model has no assembly.
+fn tree_text(nodes: &[crate::TreeNode]) -> String {
+    fn walk(nodes: &[crate::TreeNode], depth: usize, out: &mut String) {
+        for n in nodes {
+            let pad = "  ".repeat(depth);
+            match (n.kind, n.part) {
+                (crate::NodeKind::Instance, Some(i)) => out.push_str(&format!("{pad}{}: #{i}, {}\n", n.name, n.def)),
+                _ => {
+                    out.push_str(&format!("{pad}{}/\n", n.name));
+                    walk(&n.children, depth + 1, out);
+                }
+            }
+        }
+    }
+    if !nodes.iter().any(|n| n.kind == crate::NodeKind::Assembly) {
+        return String::new();
+    }
+    let mut out = String::new();
+    walk(nodes, 0, &mut out);
+    out
+}
+
 fn run(engine: &SharedEngine, name: &str, args: &Json) -> Result<ToolOutput, String> {
     match name {
         "lang_reference" => Ok(ToolOutput::ok(pm_lang::REFERENCE)),
@@ -236,7 +259,21 @@ fn run(engine: &SharedEngine, name: &str, args: &Json) -> Result<ToolOutput, Str
         }
         "describe_model" => {
             let e = lock(engine);
-            Ok(ToolOutput::ok(serde_json::to_string_pretty(&e.summary()).unwrap_or_default()))
+            let mut text = serde_json::to_string_pretty(&e.summary()).unwrap_or_default();
+            let tree = tree_text(&e.tree());
+            if !tree.is_empty() {
+                text.push_str("\n\nAssembly tree (instance: part index, component):\n");
+                text.push_str(&tree);
+            }
+            Ok(ToolOutput::ok(text))
+        }
+        "list_sketches" => {
+            let e = lock(engine);
+            let docs = e.sketches();
+            if docs.is_empty() {
+                return Ok(ToolOutput::ok("The model has no sketches. Declare one with `let name = sketch { ... }` (see lang_reference)."));
+            }
+            Ok(ToolOutput::ok(serde_json::to_string_pretty(&docs).unwrap_or_default()))
         }
         "render_view" => {
             let view = parse_view(args.get("view").and_then(Json::as_str).unwrap_or("iso"))?;

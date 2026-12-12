@@ -287,6 +287,16 @@ impl Canvas {
         }
     }
 
+    /// True when text in `r` (with `pad` around it) would touch no linework and no registered text.
+    pub fn spot_free(&self, r: &Rect, pad: f64) -> bool {
+        self.free(r, 0, pad)
+    }
+
+    /// True when the straight path a-b crosses no registered text.
+    pub fn path_clear(&self, a: P, b: P) -> bool {
+        self.clear_path(a, b)
+    }
+
     /// Reserve a rectangle (the notes box): labels keep out of it and linework through it is linted.
     pub fn block(&mut self, r: Rect, label: &str) {
         self.boxes.push(TextBox { r, label: label.to_string() });

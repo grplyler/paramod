@@ -5,14 +5,32 @@ server and chat agent share one `SharedEngine = Arc<Mutex<Engine>>`. Signatures:
 
 ## Build pipeline (inside `set_source`)
 
-1. `pm_lang::eval(source)` gives a `Scene` (params, parts, drawing specs, diagnostics).
-2. Per part: if `!shape.needs_sdf()`, try `pm_brep::build` then `tessellate` (catch panics, cap the
-   time); on any failure, or for SDF-only trees, use `pm_sdf::mesh`. Record the `Backend`.
+1. `pm_lang::eval_at(source, dir)` (`dir` = the file's directory, for `import`) gives a `Scene`
+   (params, parts, drawing specs, diagnostics).
+2. Per part, peel the outer `Transform`s off its shape: the rest is its *definition*, keyed by its
+   exact contents. Each distinct definition is built once: if `!shape.needs_sdf()`, try
+   `pm_brep::build` then `tessellate` (catch panics, cap the time); on any failure, or for SDF-only
+   trees, use `pm_sdf::mesh`. Record the `Backend`. Each instance's `PartMesh` is the definition
+   mesh moved by its placement, so 100 instances of one component cost one mesh. The cache lives
+   across rebuilds (entries unused for 8 builds are dropped), so a param change rebuilds only the
+   definitions whose shape changed; moving instances rebuilds nothing. `Engine::mesh_builds()`
+   counts definitions built.
 3. Keep the previous meshes when the new source has errors, so the viewport never goes blank.
 
-Exports: STEP writes the exact B-rep where step 2 built one and a faceted solid otherwise. Drawings
-run `pm_draft::project` per view, `pm_sheet::layout` per drawing, then `to_svg` / `to_pdf`. A model
-with no `drawing` block gets a default sheet (front, top, right, iso). PNG uses `pm_render`.
+`Engine::tree()` returns the assembly tree (`TreeNode`: assemblies with children, instances with
+their part index into `meshes()`), built from each part's `path`. `summary()` carries it, and each
+`PartSummary` has `path` and `def`.
+
+Exports: STEP writes the exact B-rep where step 2 built one and a faceted solid otherwise; an
+instance in an assembly is named by its path (`table/leg 1`). Drawings run `pm_draft::project` per
+view, `pm_sheet::layout` per drawing, then `to_svg` / `to_pdf`. A model with no `drawing` block gets
+a default sheet (front, top, right, iso). PNG uses `pm_render`.
+
+What a drawing shows depends on its name. Named after an assembly: every instance beneath it, with
+a parts list (`SheetMeta::bom`, one row per component and inner shape: item, name, qty, material,
+overall size). Named after a component: that one definition at the origin. Named after a plain
+part: that part. Any other name (including the default sheet): everything, with a parts list when
+the model has assemblies.
 
 ## Agent tools (`pm_engine::tools`)
 
@@ -26,7 +44,8 @@ One registry, served unchanged by MCP and by the in-app chat. All arguments are 
 | `edit_source` | `old`, `new`, `all?` | Exact string replace (must match once unless `all`); then as `set_source` |
 | `list_params` | none | Name, value, kind, range, doc for each param |
 | `set_params` | `values` (object name to value) | Summary after rebuild |
-| `describe_model` | none | `Summary` JSON: unit, bounds, parts (backend, size, volume), drawings |
+| `describe_model` | none | `Summary` JSON: unit, bounds, parts (path, def, backend, size, volume), drawings; with assemblies, the tree as indented text |
+| `list_sketches` | none | Every sketch as an editable `SketchDoc` JSON (plane, entities, constraints with expressions and values, solver result) |
 | `render_view` | `view?` (front..iso), `width?`, `height?` | PNG image of the shaded model |
 | `render_drawing` | `drawing?`, `sheet?` | PNG image of a drawing sheet, so the agent can check it |
 | `export` | `format` (step, stl, pdf, svg, png), `path`, `drawing?` | Paths written |

@@ -354,3 +354,58 @@ fn exact_dims_print_true_values_and_approx_snaps() {
     assert!(exact.contains(">12.07<") && exact.contains(">30<"), "exact sheet misstates 12.07");
     assert!(!exact.contains(">12<"));
 }
+
+fn bom_rows(n: usize) -> Vec<BomRow> {
+    let names = ["BASE PLATE", "BRACKET", "SHAFT", "COVER", "BUSHING", "SPACER", "CLAMP"];
+    (0..n)
+        .map(|i| BomRow {
+            item: i + 1,
+            name: names[i % names.len()].into(),
+            qty: if i == 1 { 2 } else { 1 },
+            material: if i % 2 == 0 { "steel".into() } else { "aluminium".into() },
+            size: format!("{} x {} x {}", 100 - i * 7, 60, 10 + i),
+        })
+        .collect()
+}
+
+#[test]
+fn parts_list_is_drawn_above_title_block_with_balloons() {
+    let views = plate_views(100.0, 60.0, 10.0, 20.0, 4.0);
+    let notes = vec!["ALL DIMENSIONS IN MM UNLESS NOTED.".to_string()];
+    let mut m = meta(Unit::Mm, 1, 1);
+    m.bom = bom_rows(4);
+    let sheet = layout(&drawing(DraftStyle::Mechanical, SheetSize::A3, notes), &views, &m);
+    let svg = to_svg(&sheet);
+    std::fs::write(out_dir().join("T27-bom.svg"), &svg).unwrap();
+    std::fs::write(out_dir().join("T27-bom.pdf"), to_pdf(&[sheet.as_ref_for_test()]).unwrap()).unwrap();
+    assert!(sheet.lint.is_empty(), "lint: {:?}", sheet.lint);
+    for t in ["ITEM", "MATERIAL", "BASE PLATE", "BRACKET", "aluminium", "100 x 60 x 10", "NOTES"] {
+        assert!(svg.contains(&format!(">{t}<")), "missing {t}");
+    }
+    // balloons: a number repeated at the table and the iso view
+    assert!(svg.matches(">3<").count() >= 2, "no balloon for item 3");
+}
+
+#[test]
+fn parts_list_needs_two_rows() {
+    let views = plate_views(100.0, 60.0, 10.0, 20.0, 4.0);
+    let base = to_svg(&layout(&drawing(DraftStyle::Mechanical, SheetSize::A3, vec![]), &views, &meta(Unit::Mm, 1, 1)));
+    for n in [0, 1] {
+        let mut m = meta(Unit::Mm, 1, 1);
+        m.bom = bom_rows(n);
+        let svg = to_svg(&layout(&drawing(DraftStyle::Mechanical, SheetSize::A3, vec![]), &views, &m));
+        assert_eq!(svg, base, "{n} rows must draw nothing");
+        assert!(!svg.contains("MATERIAL"));
+    }
+}
+
+#[test]
+fn parts_list_keeps_views_clear_and_long_lists_are_reported() {
+    let views = plate_views(100.0, 60.0, 10.0, 20.0, 4.0);
+    let mut m = meta(Unit::Mm, 1, 1);
+    m.bom = bom_rows(7);
+    let sheet = layout(&drawing(DraftStyle::Mechanical, SheetSize::A4, vec![]), &views, &m);
+    assert!(sheet.lint.is_empty(), "lint: {:?}", sheet.lint);
+    let svg = to_svg(&sheet);
+    assert!(svg.contains(">CLAMP<") || sheet.lint.iter().any(|l| l.contains("parts list")));
+}

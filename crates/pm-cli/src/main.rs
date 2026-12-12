@@ -50,7 +50,8 @@ fn print_summary(e: &Engine) {
         s.warnings
     );
     for p in &s.parts {
-        println!("  {} [{}] {} tris, size {:.2} x {:.2} x {:.2}, volume {:.2}", p.name, p.backend, p.triangles, p.size[0], p.size[1], p.size[2], p.volume);
+        let name = if p.path.is_empty() { p.name.clone() } else { format!("{}/{}", p.path.join("/"), p.name) };
+        println!("  {} [{}] {} tris, size {:.2} x {:.2} x {:.2}, volume {:.2}", name, p.backend, p.triangles, p.size[0], p.size[1], p.size[2], p.volume);
     }
 }
 
