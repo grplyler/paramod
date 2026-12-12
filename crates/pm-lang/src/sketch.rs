@@ -3,7 +3,7 @@ use crate::ast::*;
 use crate::eval::Ev;
 use crate::value::*;
 use glam::{DAffine2, DVec2};
-use pm_core::{Constraint, Diagnostic, Entity, Path2, Profile, Seg2, Sketch, Solution, Span};
+use pm_core::{Constraint, Diagnostic, Entity, Path2, Profile, Seg2, Sketch, SketchPlane, Solution, Span};
 use std::collections::HashMap;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -18,6 +18,11 @@ impl Ev {
         let mut s = Sketch::default();
         let mut points: HashMap<String, usize> = HashMap::new();
         let mut ents: HashMap<String, (usize, Kind)> = HashMap::new();
+        let mut construction: Vec<bool> = Vec::new();
+        let offset = match &sk.offset {
+            Some(e) => self.eval_num(e, "the sketch offset")?,
+            None => 0.0,
+        };
 
         for it in &sk.items {
             if let SketchItem::Point { name, at } = it {
@@ -40,22 +45,22 @@ impl Ev {
             }
         };
         for it in &sk.items {
-            let (name, ent) = match it {
-                SketchItem::Line { name, a, b } => {
+            let (name, ent, cons) = match it {
+                SketchItem::Line { name, a, b, construction } => {
                     let (a, b) = (pt(&points, &ents, a)?, pt(&points, &ents, b)?);
-                    (name, (Entity::Line { a, b }, Kind::Line))
+                    (name, (Entity::Line { a, b }, Kind::Line), *construction)
                 }
-                SketchItem::Arc { name, center, start, end } => {
+                SketchItem::Arc { name, center, start, end, construction } => {
                     let (c, st, en) = (pt(&points, &ents, center)?, pt(&points, &ents, start)?, pt(&points, &ents, end)?);
-                    (name, (Entity::Arc { center: c, start: st, end: en }, Kind::Arc))
+                    (name, (Entity::Arc { center: c, start: st, end: en }, Kind::Arc), *construction)
                 }
-                SketchItem::Circle { name, center, r } => {
+                SketchItem::Circle { name, center, r, construction } => {
                     let c = pt(&points, &ents, center)?;
                     let rv = self.eval_num(r, "a radius")?;
                     if rv <= 0.0 {
                         return err(r.span, "circle radius must be greater than 0");
                     }
-                    (name, (Entity::Circle { center: c, r: rv }, Kind::Circle))
+                    (name, (Entity::Circle { center: c, r: rv }, Kind::Circle), *construction)
                 }
                 _ => continue,
             };
@@ -63,6 +68,7 @@ impl Ev {
                 return err(name.1, format!("`{}` is declared twice", name.0));
             }
             s.entities.push(ent.0);
+            construction.push(cons);
         }
 
         for it in &sk.items {
@@ -202,7 +208,8 @@ impl Ev {
                 sk.span,
             ));
         }
-        Ok(V::Prof(outline(&s, &sol, sk.span)?))
+        let prof = outline(&s, &sol, &construction, sk.span)?;
+        Ok(if sk.plane == SketchPlane::Xy && offset == 0.0 { V::Prof(prof) } else { V::Placed(prof, sk.plane, offset) })
     }
 }
 
@@ -242,7 +249,24 @@ fn shoelace(p: &[DVec2]) -> f64 {
 
 /// Chain lines and arcs into closed loops (in declaration order); circles are loops of their own.
 /// The largest loop is the outline and the others are holes.
-fn outline(s: &Sketch, sol: &Solution, span: Span) -> R<Profile> {
+fn outline(s: &Sketch, sol: &Solution, construction: &[bool], span: Span) -> R<Profile> {
+    let (mut loops, open) = loops(s, sol, construction);
+    if let Some(m) = open {
+        return err(span, m);
+    }
+    if loops.is_empty() {
+        return err(span, "sketch has no closed outline (add lines or arcs that form a loop, or a circle)");
+    }
+    loops.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    let mut it = loops.into_iter().map(|l| l.0);
+    let outer = it.next().unwrap();
+    let holes: Vec<Profile> = it.collect();
+    Ok(if holes.is_empty() { outer } else { Profile::Diff(Box::new(outer), holes) })
+}
+
+/// Closed loops of non-construction geometry with their areas, plus the first reason an edge chain
+/// did not close (if any).
+pub(crate) fn loops(s: &Sketch, sol: &Solution, construction: &[bool]) -> (Vec<(Profile, f64)>, Option<String>) {
     let pos = |i: usize| sol.points.get(i).copied().unwrap_or(s.points[i]);
     // Points tied by `coincident` are one node.
     let mut parent: Vec<usize> = (0..s.points.len()).collect();
@@ -264,6 +288,9 @@ fn outline(s: &Sketch, sol: &Solution, span: Span) -> R<Profile> {
     let mut edges = Vec::new();
     let mut circles = Vec::new();
     for (i, e) in s.entities.iter().enumerate() {
+        if construction.get(i).copied().unwrap_or(false) {
+            continue;
+        }
         match *e {
             Entity::Line { a, b } => edges.push(Edge { p0: a, p1: b, center: None }),
             Entity::Arc { center, start, end } => edges.push(Edge { p0: start, p1: end, center: Some(center) }),
@@ -275,7 +302,8 @@ fn outline(s: &Sketch, sol: &Solution, span: Span) -> R<Profile> {
     }
     let mut used = vec![false; edges.len()];
     let mut loops: Vec<(Profile, f64)> = Vec::new();
-    for i in 0..edges.len() {
+    let mut open: Option<String> = None;
+    'edges: for i in 0..edges.len() {
         if used[i] {
             continue;
         }
@@ -315,10 +343,12 @@ fn outline(s: &Sketch, sol: &Solution, span: Span) -> R<Profile> {
                 }
             }
             let Some((j, fwd)) = found else {
-                return err(span, "sketch outline is not closed: a line or arc ends where nothing else starts");
+                open.get_or_insert_with(|| "sketch outline is not closed: a line or arc ends where nothing else starts".to_string());
+                continue 'edges;
             };
             if guard > edges.len() + 1 {
-                return err(span, "sketch outline is not closed");
+                open.get_or_insert_with(|| "sketch outline is not closed".to_string());
+                continue 'edges;
             }
             used[j] = true;
             push(&edges[j], fwd, &mut segs, &mut poly);
@@ -337,12 +367,5 @@ fn outline(s: &Sketch, sol: &Solution, span: Span) -> R<Profile> {
         let p = Profile::Transform(DAffine2::from_translation(pos(c)), Box::new(Profile::Circle { r }));
         loops.push((p, std::f64::consts::PI * r * r));
     }
-    if loops.is_empty() {
-        return err(span, "sketch has no closed outline (add lines or arcs that form a loop, or a circle)");
-    }
-    loops.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-    let mut it = loops.into_iter().map(|l| l.0);
-    let outer = it.next().unwrap();
-    let holes: Vec<Profile> = it.collect();
-    Ok(if holes.is_empty() { outer } else { Profile::Diff(Box::new(outer), holes) })
+    (loops, open)
 }

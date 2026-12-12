@@ -4,6 +4,7 @@ use pm_core::{Diagnostic, Scene, Span, Value};
 
 mod ast;
 mod builtins;
+mod doc;
 mod eval;
 mod lexer;
 mod parser;
@@ -106,38 +107,32 @@ pub fn eval_at(source: &str, dir: Option<&std::path::Path>) -> Scene {
 
 /// Every `let name = sketch { }` in the source as an editable doc, solved with the current params.
 pub fn sketches(source: &str) -> Vec<pm_core::SketchDoc> {
-    let _ = source;
-    vec![]
+    doc::sketches(source)
 }
 
 /// Print `doc` back into the source: replaces the sketch bound to `doc.name`, or appends
 /// `let <name> = sketch ... { }` when there is none. Other text is untouched.
 pub fn write_sketch(source: &str, doc: &pm_core::SketchDoc) -> Result<String, String> {
-    let _ = (source, doc);
-    Err("write_sketch not implemented".into())
+    doc::write_sketch(source, doc)
 }
 
 /// Solve a doc in memory from its point guesses and each constraint's `value` (no source, no
 /// params): what the sketch tools call on every drag step. Returns the new `solved`.
 pub fn solve_doc(doc: &pm_core::SketchDoc) -> pm_core::SketchSolved {
-    let _ = doc;
-    pm_core::SketchSolved::default()
+    doc::solve_doc(doc)
 }
 
 /// Insert a `param` declaration after the last existing one. Errors on a duplicate/invalid name.
 pub fn add_param(source: &str, name: &str, value: &Value, kind: &pm_core::ParamKind, doc: &str) -> Result<String, String> {
-    let _ = (source, name, value, kind, doc);
-    Err("add_param not implemented".into())
+    doc::add_param(source, name, value, kind, doc)
 }
 
 /// Rename a param and every use of it (identifier tokens only, never inside strings/comments).
 pub fn rename_param(source: &str, old: &str, new: &str) -> Result<String, String> {
-    let _ = (source, old, new);
-    Err("rename_param not implemented".into())
+    doc::rename_param(source, old, new)
 }
 
 /// Remove a param declaration. Errors, naming the lines, if it is still used.
 pub fn remove_param(source: &str, name: &str) -> Result<String, String> {
-    let _ = (source, name);
-    Err("remove_param not implemented".into())
+    doc::remove_param(source, name)
 }

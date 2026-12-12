@@ -235,6 +235,14 @@ impl Ev {
                 Some(n) => named.push((n.clone(), v, a.value.span)),
             }
         }
+        if user.is_none() && !matches!(c.name.as_str(), "extrude" | "revolve") {
+            for (v, _) in pos.iter_mut() {
+                *v = std::mem::replace(v, V::Poison).unplaced();
+            }
+            for (_, v, _) in named.iter_mut() {
+                *v = std::mem::replace(v, V::Poison).unplaced();
+            }
+        }
         let args = Args { pos, named, span: Span { start: c.name_span.start, end: span.end } };
         match user {
             Some(f) => self.call_fn(&f, args),
@@ -316,7 +324,7 @@ impl Ev {
                                 material: s.material.unwrap_or_default(),
                             });
                         }
-                        V::Prof(_) => self.diags.push(Diagnostic::error(
+                        V::Prof(_) | V::Placed(..) => self.diags.push(Diagnostic::error(
                             "a part must be a solid, but this is a 2D profile; use extrude(...) or revolve(...)",
                             expr.span,
                         )),
@@ -344,7 +352,7 @@ impl Ev {
         scene
     }
 
-    fn param(&mut self, p: &ParamAst, scene: &mut Scene) {
+    pub(crate) fn param(&mut self, p: &ParamAst, scene: &mut Scene) {
         let (name, nspan) = &p.name;
         if scene.params.iter().any(|q| &q.name == name) {
             self.diags.push(Diagnostic::error(format!("duplicate param `{name}`"), *nspan));
@@ -518,6 +526,7 @@ fn builtins_lev(a: &str, b: &str) -> usize {
 }
 
 fn binop(op: BinOp, a: V, b: V, span: Span) -> R<V> {
+    let (a, b) = (a.unplaced(), b.unplaced());
     use BinOp::*;
     if matches!(a, V::Poison) || matches!(b, V::Poison) {
         return Err(Fail::Silent);

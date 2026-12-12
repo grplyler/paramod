@@ -1,6 +1,6 @@
 //! Builtin functions: math, solids, profiles, transforms, patterns, soft ops, looks.
 use crate::value::*;
-use glam::{DAffine2, DAffine3, DVec2, DVec3};
+use glam::{DAffine2, DAffine3, DMat3, DVec2, DVec3};
 use pm_core::{Material, Path2, Profile, Seg2, Shape, Span};
 
 pub const BUILTINS: &[&str] = &[
@@ -473,26 +473,48 @@ pub fn call(name: &str, args: Args) -> R<V> {
             Ok(solid(Shape::Torus { major: big, minor: small }))
         }
         "extrude" => {
-            let mut b = args.bind(&["profile", "h", "twist", "scale"], &[])?;
-            let profile = b.req_prof("profile")?;
-            let h = b.req_pos("h")?;
+            let mut b = args.bind(&["profile", "h", "twist", "scale", "sym"], &[])?;
+            let (profile, placed) = b.req_placed("profile")?;
+            let h_span = b.span_of("h");
+            let h = b.req_num("h")?;
+            if !h.is_finite() || h == 0.0 {
+                return err(h_span, format!("`h` must not be 0, got {}", fmt_num(h)));
+            }
             let twist = b.num_or("twist", 0.0)?.to_radians();
             let sc_span = b.span_of("scale");
             let scale = b.num_or("scale", 1.0)?;
             if scale <= 0.0 {
                 return err(sc_span, "extrude scale must be greater than 0");
             }
-            Ok(solid(Shape::Extrude { profile, h, twist, scale }))
+            let sym = b.bool_or("sym", false)?;
+            // Negative h goes the other way (a sketch extrudes down its normal).
+            let mut shape = Shape::Extrude { profile, h: h.abs(), twist, scale };
+            let z0 = if sym { -h.abs() / 2.0 } else if h < 0.0 { -h.abs() } else { 0.0 };
+            if z0 != 0.0 {
+                shape = t3(shape, DAffine3::from_translation(DVec3::new(0.0, 0.0, z0)));
+            }
+            if let Some((plane, off)) = placed {
+                shape = t3(shape, plane_frame(plane, off));
+            }
+            Ok(solid(shape))
         }
         "revolve" => {
             let mut b = args.bind(&["profile", "angle"], &[])?;
-            let profile = b.req_prof("profile")?;
+            let (profile, placed) = b.req_placed("profile")?;
             let a_span = b.span_of("angle");
             let angle = b.num_or("angle", 360.0)?;
             if !(angle > 0.0 && angle <= 360.0) {
                 return err(a_span, "revolve angle must be in (0, 360] degrees");
             }
-            Ok(solid(Shape::Revolve { profile, angle: angle.to_radians() }))
+            let mut shape = Shape::Revolve { profile, angle: angle.to_radians() };
+            if let Some((plane, off)) = placed {
+                // A revolve profile reads as (radius, z): u is the radius, v the axis.
+                let (u, v, n) = plane_axes(plane);
+                let m = DMat3::from_cols(u, -n, v);
+                let f = DAffine3 { matrix3: m, translation: n * off };
+                shape = t3(shape, f);
+            }
+            Ok(solid(shape))
         }
 
         // ---- profiles ----
@@ -814,4 +836,19 @@ fn radius(b: &mut Bound, r: &str, d: &str) -> R<f64> {
         }
         _ => b.req_pos(r),
     }
+}
+
+/// World axes (u, v, normal) of a sketch plane.
+fn plane_axes(p: pm_core::SketchPlane) -> (DVec3, DVec3, DVec3) {
+    match p {
+        pm_core::SketchPlane::Xy => (DVec3::X, DVec3::Y, DVec3::Z),
+        pm_core::SketchPlane::Xz => (DVec3::X, DVec3::Z, -DVec3::Y),
+        pm_core::SketchPlane::Yz => (DVec3::Y, DVec3::Z, DVec3::X),
+    }
+}
+
+/// Maps sketch coordinates (u, v, depth) to world, the plane moved `off` along its normal.
+fn plane_frame(p: pm_core::SketchPlane, off: f64) -> DAffine3 {
+    let (u, v, n) = plane_axes(p);
+    DAffine3 { matrix3: DMat3::from_cols(u, v, n), translation: n * off }
 }

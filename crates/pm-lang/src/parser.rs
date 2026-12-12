@@ -559,6 +559,7 @@ impl Parser {
                     Ok(ex(EK::If(Box::new(c), Box::new(a), Box::new(b)), span))
                 }
                 "sketch" if *self.peek_n(1) == T::LBrace => self.sketch(),
+                "sketch" if matches!(self.peek_n(1), T::Ident(w) if w == "on") => self.sketch(),
                 w if RESERVED.contains(&w) => {
                     Err(PErr(format!("unexpected keyword `{w}`"), tok.span))
                 }
@@ -652,6 +653,22 @@ impl Parser {
 
     fn sketch(&mut self) -> PR<Expr> {
         let start = self.bump().span;
+        let mut plane = pm_core::SketchPlane::Xy;
+        let mut offset = None;
+        if matches!(self.peek(), T::Ident(w) if w == "on") {
+            self.bump();
+            let (p, ps) = self.ident("a plane (xy, xz or yz)")?;
+            plane = match p.as_str() {
+                "xy" => pm_core::SketchPlane::Xy,
+                "xz" => pm_core::SketchPlane::Xz,
+                "yz" => pm_core::SketchPlane::Yz,
+                o => return Err(PErr(format!("unknown sketch plane `{o}` (xy, xz or yz)"), ps)),
+            };
+            if matches!(self.peek(), T::Ident(w) if w == "offset") {
+                self.bump();
+                offset = Some(self.expr()?);
+            }
+        }
         self.expect(&T::LBrace)?;
         let mut items = Vec::new();
         loop {
@@ -659,7 +676,12 @@ impl Parser {
             if *self.peek() == T::RBrace {
                 break;
             }
-            let (w, ws) = self.ident("a sketch statement")?;
+            let (mut w, mut ws) = self.ident("a sketch statement")?;
+            let mut construction = false;
+            if w == "construction" && matches!(self.peek(), T::Ident(n) if matches!(n.as_str(), "line" | "arc" | "circle")) {
+                construction = true;
+                (w, ws) = self.ident("line, arc or circle")?;
+            }
             match w.as_str() {
                 "point" => {
                     let name = self.ident("a point name")?;
@@ -672,7 +694,7 @@ impl Parser {
                     self.expect(&T::Eq)?;
                     let a = self.ident("a point name")?;
                     let b = self.ident("a point name")?;
-                    items.push(SketchItem::Line { name, a, b });
+                    items.push(SketchItem::Line { name, a, b, construction });
                 }
                 "arc" => {
                     let name = self.ident("an arc name")?;
@@ -680,14 +702,14 @@ impl Parser {
                     let center = self.ident("the center point")?;
                     let start = self.ident("the start point")?;
                     let end = self.ident("the end point")?;
-                    items.push(SketchItem::Arc { name, center, start, end });
+                    items.push(SketchItem::Arc { name, center, start, end, construction });
                 }
                 "circle" => {
                     let name = self.ident("a circle name")?;
                     self.expect(&T::Eq)?;
                     let center = self.ident("the center point")?;
                     let r = self.expr()?;
-                    items.push(SketchItem::Circle { name, center, r });
+                    items.push(SketchItem::Circle { name, center, r, construction });
                 }
                 _ => {
                     let mut refs = Vec::new();
@@ -704,6 +726,6 @@ impl Parser {
         }
         let end = self.expect(&T::RBrace)?;
         let span = sp(start, end);
-        Ok(ex(EK::Sketch(Box::new(SketchAst { items, span })), span))
+        Ok(ex(EK::Sketch(Box::new(SketchAst { plane, offset, items, span })), span))
     }
 }

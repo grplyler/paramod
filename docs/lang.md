@@ -53,8 +53,8 @@ a failed `let` stay silent in later errors.
 | `cone(r1, r2, h)` | Cone or frustum along Z |
 | `sphere(r \| d)` | Sphere at the origin |
 | `torus(R, r)` | Ring radius `R`, tube radius `r`, around Z |
-| `extrude(profile, h, twist = 0, scale = 1)` | Profile swept up Z |
-| `revolve(profile, angle = 360)` | Profile's x is radius, y is height; swept around Z |
+| `extrude(profile, h, twist = 0, scale = 1, sym = false)` | Profile swept up Z (a placed sketch: along its plane normal). Negative `h` goes the other way; `sym = true` centres the solid on the profile's plane |
+| `revolve(profile, angle = 360)` | Profile's x is radius, y is height; swept around Z (a placed sketch: around its v axis) |
 
 ## Profiles (2D)
 
@@ -98,12 +98,32 @@ let plate = sketch {
 Entities: `point`, `line p q`, `arc center start end`, `circle center r`. Constraints: `fix p`,
 `coincident p q`, `horizontal l`, `vertical l`, `distance p q = d`, `dx p q = d`, `dy p q = d`,
 `length l = d`, `parallel l m`, `perpendicular l m`, `angle l m = a`, `equal l m`, `radius e = r`,
-`tangent l e`, `on p e`, `midpoint p l`. `fix p = [x, y]` pins a point somewhere other than its
+`tangent l e`, `on p e`, `midpoint p l`. Put `construction` before `line`, `arc` or `circle` to make
+geometry that takes part in constraints but not in the outline (`construction line axis = a c`). `fix p = [x, y]` pins a point somewhere other than its
 guess. Values may use params and lets. The outline is the closed loop of lines and arcs: edges are
 chained from the first one, in declaration order, wherever their end points meet (same point or
 tied by `coincident`). Extra loops and `circle name = center r` entities become holes in the
 largest loop. An under-constrained sketch still solves and warns with its free degrees of freedom;
 an unclosed outline is an error. The result is a path whose last segment ends exactly at its start.
+
+### Sketch planes
+
+```
+let side = sketch on xz offset 10 {        // planes: xy (default), xz, yz; offset is an expression
+  point a = [0, 0]; point b = [40, 0]; point c = [40, 25]
+  line ab = a b; line bc = b c; line ca = c a
+  construction line axis = a c              // constrains, but is not part of the profile
+  fix a; horizontal ab; vertical bc; length ab = width
+}
+part "rib" = side |> extrude(thick)         // extrudes along the plane normal from the plane
+```
+
+Plane axes (u, v, normal): `xy` = (X, Y, +Z); `xz` = (X, Z, -Y), drawn as seen from the front;
+`yz` = (Y, Z, +X). The plane sits `offset` along its normal. `extrude(p, h, sym = false)`: negative
+`h` goes the other way, `sym = true` centres the solid on the plane. `revolve` of a placed sketch
+turns around the sketch's v axis (its u coordinate is the radius). A sketch value is still a profile
+everywhere else (`+ - &`, `offset`, `move`, ...), where its plane is ignored. A sketch without `on`
+lies in the XY plane at offset 0.
 
 ## Drawings
 
@@ -144,23 +164,6 @@ drawing "bracket" { sheet A3; view front; view top; view iso; section A y = dept
 ```
 
 ## v1 additions (contract T20: implement, then fold into the sections above)
-
-### Sketch planes and construction geometry
-
-```
-let side = sketch on xz offset 10 {        // planes: xy (default), xz, yz; offset is an expression
-  point a = [0, 0]; point b = [40, 0]; point c = [40, 25]
-  line ab = a b; line bc = b c; line ca = c a
-  construction line axis = a c              // constrains, but is not part of the profile
-  fix a; horizontal ab; vertical bc; length ab = width
-}
-part "rib" = side |> extrude(thick)         // extrudes along the plane normal from the plane
-```
-
-Plane axes (u, v, normal): `xy` = (X, Y, +Z); `xz` = (X, Z, -Y), drawn as seen from the front;
-`yz` = (Y, Z, +X). `extrude(p, h, sym = false)`: negative `h` goes the other way, `sym = true`
-centres the solid on the plane. `revolve` of a placed sketch turns around the sketch's v axis.
-A sketch value is still a profile everywhere else (`+ - &`, `offset`, ...), where its plane is ignored.
 
 ### Components and assemblies
 

@@ -17,6 +17,9 @@ pub enum V {
     List(Vec<V>),
     Solid(Solid),
     Prof(Profile),
+    /// A profile from `sketch on <plane> offset <d> { }`: extrude and revolve start at its plane;
+    /// every other use treats it as a plain `Prof` (the plane is dropped by `V::unplaced`).
+    Placed(Profile, pm_core::SketchPlane, f64),
     /// A binding whose definition failed; its error was already reported, so uses stay silent.
     Poison,
 }
@@ -27,6 +30,17 @@ pub enum Fail {
 }
 
 pub type R<T> = Result<T, Fail>;
+
+impl V {
+    /// Drop a sketch's plane: a placed sketch is a plain profile everywhere but extrude/revolve.
+    pub fn unplaced(self) -> V {
+        match self {
+            V::Placed(p, ..) => V::Prof(p),
+            V::List(l) => V::List(l.into_iter().map(V::unplaced).collect()),
+            o => o,
+        }
+    }
+}
 
 pub fn err<T>(span: Span, msg: impl Into<String>) -> R<T> {
     Err(Fail::Diag(Diagnostic::error(msg, span)))
@@ -39,7 +53,7 @@ pub fn type_name(v: &V) -> &'static str {
         V::Str(_) => "a string",
         V::List(_) => "a list",
         V::Solid(_) => "a solid",
-        V::Prof(_) => "a 2D profile",
+        V::Prof(_) | V::Placed(..) => "a 2D profile",
         V::Poison => "an invalid value",
     }
 }
@@ -173,14 +187,24 @@ impl Bound {
         match v {
             V::Solid(x) => Ok(x),
             V::Poison => Err(Fail::Silent),
-            V::Prof(_) => err(s, format!("`{k}` must be a 3D solid, got a 2D profile (use extrude or revolve first)")),
+            V::Prof(_) | V::Placed(..) => err(s, format!("`{k}` must be a 3D solid, got a 2D profile (use extrude or revolve first)")),
             o => err(s, format!("`{k}` must be a solid, got {}", type_name(&o))),
+        }
+    }
+    /// A profile and, for a placed sketch, its plane and offset.
+    pub fn req_placed(&mut self, k: &str) -> R<(Profile, Option<(pm_core::SketchPlane, f64)>)> {
+        match self.m.get(k) {
+            Some((V::Placed(..), _)) => match self.m.remove(k) {
+                Some((V::Placed(p, pl, off), _)) => Ok((p, Some((pl, off)))),
+                _ => Err(Fail::Silent),
+            },
+            _ => self.req_prof(k).map(|p| (p, None)),
         }
     }
     pub fn req_prof(&mut self, k: &str) -> R<Profile> {
         let (v, s) = self.req(k)?;
         match v {
-            V::Prof(x) => Ok(x),
+            V::Prof(x) | V::Placed(x, ..) => Ok(x),
             V::Poison => Err(Fail::Silent),
             V::Solid(_) => err(s, format!("`{k}` must be a 2D profile, got a solid")),
             o => err(s, format!("`{k}` must be a 2D profile, got {}", type_name(&o))),

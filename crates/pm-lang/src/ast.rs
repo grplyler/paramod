@@ -61,6 +61,9 @@ pub struct Arg {
 
 #[derive(Clone, Debug)]
 pub struct SketchAst {
+    pub plane: pm_core::SketchPlane,
+    /// `offset <expr>` after `sketch on <plane>`.
+    pub offset: Option<Expr>,
     pub items: Vec<SketchItem>,
     pub span: Span,
 }
@@ -70,9 +73,9 @@ pub type NameRef = (String, Span);
 #[derive(Clone, Debug)]
 pub enum SketchItem {
     Point { name: NameRef, at: Expr },
-    Line { name: NameRef, a: NameRef, b: NameRef },
-    Arc { name: NameRef, center: NameRef, start: NameRef, end: NameRef },
-    Circle { name: NameRef, center: NameRef, r: Expr },
+    Line { name: NameRef, a: NameRef, b: NameRef, construction: bool },
+    Arc { name: NameRef, center: NameRef, start: NameRef, end: NameRef, construction: bool },
+    Circle { name: NameRef, center: NameRef, r: Expr, construction: bool },
     Con { kind: NameRef, refs: Vec<NameRef>, value: Option<Expr> },
 }
 
