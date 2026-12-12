@@ -47,7 +47,7 @@ archived: T0 T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11 T12 T13 T14 T15 T16 T17 T18 T19 
 ## Phase 4 Language and engine
 gate: cargo test --workspace --exclude pm-app
 
-### T21 lang-sketch · p:9 · m:sonnet · reads: lang, sketch-ui · owns: crates/pm-lang/** · deps: — · status: todo
+### T21 lang-sketch · p:9 · m:sonnet · reads: lang, sketch-ui · owns: crates/pm-lang/** · deps: — · status: done
 - [ ] `sketch on <plane> offset <expr> { }`, `construction` entities, `extrude(.., sym)`; a placed sketch extrudes/revolves from its plane (docs/lang.md "v1 additions")
 - [ ] `sketches(source)`: every `let x = sketch {}` as a `SketchDoc` with names, guesses, constraint `expr` source + evaluated `value`, and `solved` (points, radii, dof, converged, closed, message)
 - [ ] `write_sketch`: print a doc back in place (stable formatting, guesses written to 3 decimals, expressions kept verbatim) or append a new `let`; round trip `sketches` → `write_sketch` → `sketches` is identical
@@ -63,18 +63,18 @@ gate: cargo test --workspace --exclude pm-app
 - [ ] Fold "Components and assemblies" into the main sections of docs/lang.md
 - [ ] check: cargo test -p pm-lang
 
-### T23 engine-assembly · p:8 · m:sonnet · reads: engine, lang · owns: crates/pm-engine/**, crates/pm-cli/** · deps: — · status: todo
-- [ ] Mesh cache keyed by the definition (peel a part's outer `Transform`, hash the inner shape): build B-rep/SDF once per definition, transform the mesh per instance, reuse across rebuilds so a param change only rebuilds definitions that changed
-- [ ] Use `pm_lang::eval_at` with the file's directory; `Summary` parts carry `path`, `def`; add `Engine::tree()` (assembly tree with instance indices) for the UI
-- [ ] Exports: STEP names instances by path; drawings named after an assembly show all its instances and fill `SheetMeta::bom` (grouped by def + inner shape); named after a component show one definition
-- [ ] Agent tools: `describe_model` shows the tree; add `list_sketches` (docs as JSON) and keep docs/engine.md in step
-- [ ] Tests with hand-built scenes (do not wait for T22): 100 instances of one definition mesh once; a param change that leaves a definition untouched reuses its mesh
-- [ ] check: cargo test -p pm-engine
+### T23 engine-assembly · p:8 · m:sonnet · reads: engine, lang · owns: crates/pm-engine/**, crates/pm-cli/** · deps: — · status: done
+- [x] Mesh cache keyed by the definition (peel a part's outer `Transform`, hash the inner shape): build B-rep/SDF once per definition, transform the mesh per instance, reuse across rebuilds so a param change only rebuilds definitions that changed
+- [x] Use `pm_lang::eval_at` with the file's directory; `Summary` parts carry `path`, `def`; add `Engine::tree()` (assembly tree with instance indices) for the UI
+- [x] Exports: STEP names instances by path; drawings named after an assembly show all its instances and fill `SheetMeta::bom` (grouped by def + inner shape); named after a component show one definition
+- [x] Agent tools: `describe_model` shows the tree; add `list_sketches` (docs as JSON) and keep docs/engine.md in step
+- [x] Tests with hand-built scenes (do not wait for T22): 100 instances of one definition mesh once; a param change that leaves a definition untouched reuses its mesh
+- [x] check: cargo test -p pm-engine
 
 ## Phase 5 App
 gate: cargo build --workspace && cargo test -p pm-app
 
-### T24 sketch-canvas · p:8 · m:opus · reads: sketch-ui · owns: crates/pm-app/src/sketch/** · deps: T21 · status: todo
+### T24 sketch-canvas · p:8 · m:opus · reads: sketch-ui · owns: crates/pm-app/src/sketch/** · deps: T21 · status: doing:T24
 - [ ] `SketchEditor` per docs/sketch-ui.md, keeping the public interface in `sketch/mod.rs`: painted canvas (grid, axes, entities, points, colours by solve state), pan/zoom/fit
 - [ ] Tools: Select (click, shift, box, drag with live `solve_doc`, delete), Line, Rectangle, Circle, Arc, Point, Construction toggle; snapping and inference with glyphs; generated names
 - [ ] Emit `SketchEvent::Changed` on every committed edit and `Finished`; sketch toolbar with shortcut keys and the status line
@@ -87,28 +87,42 @@ gate: cargo build --workspace && cargo test -p pm-app
 - [ ] Unit tests: each constraint/dimension edit on a doc; selection-to-constraint applicability
 - [ ] check: cargo test -p pm-app sketch
 
-### T26 workspace-tools · p:7 · m:sonnet · reads: sketch-ui, engine · owns: crates/pm-app/** except crates/pm-app/src/sketch/** · deps: T23 · status: todo
+### T26 workspace-tools · p:7 · m:sonnet · reads: sketch-ui, engine · owns: crates/pm-app/** except crates/pm-app/src/sketch/** · deps: T23 · status: doing:T26
 - [ ] Sketch mode in the workspace: Sketches list in the side panel, Create menu (New sketch with plane + offset, Extrude, Revolve dialogs that append code per docs/sketch-ui.md), swap viewport for `SketchEditor`, route `Changed` → `Engine::update_sketch` → `set_doc`, `Finished` → back to 3D
 - [ ] Parameters manager: add, rename, delete, with the engine's refusal messages shown inline
 - [ ] Parts tree from `Engine::tree()`: expand/collapse, eye toggle, alt-click isolate (filter meshes before `Viewport::set_meshes`), selection synced both ways
 - [ ] check: cargo check -p pm-app
 
-### T27 bom · p:5 · m:sonnet · owns: crates/pm-sheet/** · deps: — · status: todo
-- [ ] Parts-list table from `SheetMeta::bom` above the title block (item, name, qty, material, size), registered as a keep-out for view layout; item balloons on the iso view when it fits; nothing drawn for 0-1 rows
-- [ ] Tests + out/T27-bom.pdf looked at
-- [ ] check: cargo test -p pm-sheet
+### T27 bom · p:5 · m:sonnet · owns: crates/pm-sheet/** · deps: — · status: done
+- [x] Parts-list table from `SheetMeta::bom` above the title block (item, name, qty, material, size), registered as a keep-out for view layout; item balloons on the iso view when it fits; nothing drawn for 0-1 rows
+- [x] Tests + out/T27-bom.pdf looked at
+
+
+### T30 sheet-size · p:5 · m:sonnet · owns: crates/pm-sheet/**, crates/pm-core/src/draft.rs (the `SheetSize` default only) · shares: crates/pm-engine/src/export.rs, crates/pm-engine/src/lib.rs, crates/pm-cli/src/main.rs, crates/pm-lang (default sheet only), docs/lang.md · deps: T23 T27 T22 · status: todo
+- [ ] Default sheet is Letter, 8.5 x 11 in landscape (`SheetSize` default, the language's default for a `drawing` without `sheet`, the engine's default drawing). A `sheet` line in a drawing block still wins; examples that name a sheet keep it
+- [ ] Let the user set it: `Engine::set_default_sheet(SheetSize)` / `default_sheet()` (applies to drawings with no `sheet` line), `pm build --sheet <name>`, and `export`/`render_drawing` agent tools take an optional `sheet`
+- [ ] Scale type with the sheet: one scale factor from the sheet's short side drives every text size, arrow/tick size, line weight, title block and notes/parts-list size, so Letter is comfortably readable when printed at 100% (dimension text about 2.5 mm) and ArchD is proportionally larger; no hard-coded sizes left
+- [ ] Build bracket and wall at Letter, A3 and ArchD to out/T30/, look at each; lint stays empty on all examples
+- [x] check: cargo test -p pm-sheet
+
+### T31 readme · p:5 · m:sonnet · reads: lang, engine, sketch-ui · owns: README.md, docs/readme/** · deps: — · status: done
+- [x] Rewrite README.md to a standard a stranger would star: one-line pitch, hero screenshot (docs/screenshots/app-housing.png), what it does in a short feature list, quick start (`./run.sh`, `./run.sh pm build ...`), a Pmod language tour with a real example and its render + drawing side by side, example gallery (images from docs/screenshots/), MCP setup for Claude Code (stdio and the app's HTTP URL) and the in-app chat, architecture (one mermaid diagram of the crates and data flow), known limits, roadmap (round 2: sketch tools, parameters manager, assemblies, marked in progress)
+- [x] Every command and code block must be real: run each command, and `pm check` each Pmod snippet, before it goes in. Use relative image paths that render on GitHub. State limits honestly (macOS-only testing, exact-kernel limits, chat untested against the live API). No badges for things that do not exist, no licence claim (there is no LICENSE file yet)
+- [x] Commit README.md (and docs/readme/** if you add images). Do not push: the lead creates the private GitHub repo and pushes
+- [ ] check: for f in $(grep -o 'docs/[A-Za-z0-9_./-]*\.png' README.md | sort -u); do test -f "$f" || { echo "missing $f"; exit 1; }; done
 
 ## Phase 6 Finish
 gate: cargo build --workspace && cargo test --workspace --exclude pm-app && for f in examples/*.pmod; do cargo run -q -p pm-cli -- check "$f" || exit 1; done
 
-### T28 examples-2 · p:5 · m:sonnet · reads: lang · owns: examples/**, README.md · deps: T22 T23 T27 · status: todo
+### T28 examples-2 · p:5 · m:sonnet · reads: lang · owns: examples/**, README.md · deps: T22 T23 T27 T31 · status: todo
 - [ ] `examples/table.pmod` (assembly: top, 4 legs, bolts from `examples/parts/bolt.pmod` via import, params for size and bolt count), `examples/caster.pmod` (nested sub-assembly placed 4 times), `examples/sketch_plate.pmod` (two constrained sketches on different planes driven by shared params)
 - [ ] Build each (png, pdf, step), look at every picture and sheet (parts list present on assemblies); fix or log `NEED` for what is wrong
-- [ ] README: sketch tools, parameters, assemblies and imports
+- [ ] README (written by T31; keep its structure and tone): add the new examples to the gallery and update the assemblies/imports sections to match what shipped
 - [ ] check: for f in examples/*.pmod; do cargo run -q -p pm-cli -- check "$f" || exit 1; done
 
-### T29 app-qa-2 · p:5 · m:sonnet · reads: sketch-ui · owns: crates/pm-app/**, docs/screenshots.html, docs/screenshots/** · deps: T25 T26 T28 · status: todo
+### T29 app-qa-2 · p:5 · m:sonnet · reads: sketch-ui · owns: crates/pm-app/**, docs/screenshots.html, docs/screenshots/** · deps: T25 T26 T28 T30 · status: todo
 - [ ] Extend `--selftest` to drive for real: new sketch, draw a rectangle and a circle, constrain and dimension them with a param expression until fully constrained, finish, extrude as a new part, change the param and see the part follow; parameters add/rename/delete; assembly tree expand, hide, isolate, select
 - [ ] Fix what it finds; say plainly which steps were seen working and which were not
+- [ ] Drawings tab: sheet-size selector (Letter default, A4, A3, A2, A1, Tabloid, ArchC, ArchD) bound to `Engine::set_default_sheet`, remembered in ~/.config/paramod/settings.toml
 - [ ] Add sketch-mode and assembly screenshots (window only) to docs/screenshots.html and docs/screenshots/
 - [ ] check: cargo build -p pm-app && cargo test -p pm-app
