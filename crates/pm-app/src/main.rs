@@ -13,6 +13,9 @@ use pm_engine::Engine;
 use workspace::{Quit, Workspace};
 
 fn main() {
+    if sketch::demo::requested() {
+        return sketch::demo::run();
+    }
     // `paramod --selftest <outdir> [model.pmod]` drives the window with synthetic input (see
     // workspace/selftest.rs). Otherwise `paramod [model.pmod]`.
     let mut args: Vec<String> = std::env::args().skip(1).collect();
