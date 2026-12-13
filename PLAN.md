@@ -216,9 +216,9 @@ gate: cargo run -q --release -p pm-cli -- bench examples/v8.pmod
 - [ ] Extend `--selftest` with real input for each gesture and key (camera state asserted, plus window-only screenshots of the gizmo and an orthographic preset); document the bindings in docs/navigation.md and a short README section
 - [ ] check: cargo build -p pm-app && cargo test -p pm-app
 
-### T44 export-regression · p:8 · m:sonnet · owns: crates/pm-brep/**, crates/pm-engine/**, crates/pm-app/src/workspace/selftest.rs, docs/engine.md · deps: T42 T43 · status: doing:T44
-- [ ] Reproduce: `PM_SELFTEST_ONLY=menus,exports ./run.sh selftest` fails "export step ... 0 bytes, logged=false" (and STL) on the caster example in the debug build; `PM_SELFTEST_ONLY=exports` alone passes; it passed before T42 raised the B-rep cap from 20 s to 60 s in pm-brep
-- [ ] Find the real cause (which part or parts spend the time, whether exports rebuild B-reps the mesher already built or already gave up on, whether the cap applies per part or per boolean) and fix it there: an export must reuse cached results and must never wait on a build that already timed out; do not just shorten the cap or lengthen the test's wait
-- [ ] Full `./run.sh selftest` passes (178 of 178) twice; `pm bench examples/v8.pmod` in release still builds the block exact; document `PARAMOD_BREP_TIMEOUT` in docs/engine.md
-- [ ] check: cargo test -p pm-brep -p pm-engine
+### T44 export-regression · p:8 · m:sonnet · owns: crates/pm-brep/**, crates/pm-engine/**, crates/pm-app/src/workspace/selftest.rs, docs/engine.md · deps: T42 T43 · status: done
+- [x] Reproduce: `PM_SELFTEST_ONLY=menus,exports ./run.sh selftest` fails "export step ... 0 bytes, logged=false" (and STL) on the caster example in the debug build; `PM_SELFTEST_ONLY=exports` alone passes; it passed before T42 raised the B-rep cap from 20 s to 60 s in pm-brep
+- [x] Find the real cause (which part or parts spend the time, whether exports rebuild B-reps the mesher already built or already gave up on, whether the cap applies per part or per boolean) and fix it there: an export must reuse cached results and must never wait on a build that already timed out; do not just shorten the cap or lengthen the test's wait
+- [x] Full `./run.sh selftest` passes (178 of 178) twice; `pm bench examples/v8.pmod` in release still builds the block exact; document `PARAMOD_BREP_TIMEOUT` in docs/engine.md
+- [x] check: cargo test -p pm-brep -p pm-engine
 
