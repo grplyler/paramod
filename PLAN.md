@@ -208,11 +208,17 @@ gate: cargo run -q --release -p pm-cli -- bench examples/v8.pmod
 - [x] README and screenshot gallery: motion, simulation, section view and the V8 (window-only captures, a short GIF from `pm motion --gif` if it reads well)
 - [ ] check: for f in $(grep -o 'docs/[A-Za-z0-9_./-]*\.\(png\|gif\)' README.md | sort -u); do test -f "$f" || { echo "missing $f"; exit 1; }; done
 
-### T43 blender-nav · p:7 · m:sonnet · reads: sketch-ui · owns: crates/pm-app/** · shares: crates/pm-render/src/lib.rs (camera maths only), README.md (one short section, after T40 is done) · deps: T38 · status: doing:T43
+### T43 blender-nav · p:7 · m:sonnet · reads: sketch-ui · owns: crates/pm-app/** · shares: crates/pm-render/src/lib.rs (camera maths only), README.md (one short section, after T40 is done) · deps: T38 · status: done
 - [ ] 3D viewport navigation as in Blender (Z up, turntable orbit about a pivot): middle-drag orbits, Shift+middle-drag pans, Ctrl+middle-drag and the wheel zoom (toward the cursor); trackpad: two-finger scroll orbits, Shift+scroll pans, Ctrl+scroll and pinch zoom; Alt+left-drag orbits (three-button emulation); left click still selects
 - [ ] Numpad and keys: 1/3/7 front/right/top, Ctrl+1/3/7 back/left/bottom, 9 opposite side, 5 perspective/orthographic, 2/4/6/8 orbit in 15 degree steps, Ctrl+2/4/6/8 pan, +/- zoom, `.` frame the selection, Home frame everything; the same views on the main number row when the viewport has focus and no text field does; preset views switch to orthographic and orbiting away returns to perspective, as Blender does
 - [ ] Navigation gizmo in the top-right of the viewport: X/Y/Z axis balls that follow the camera, click a ball to snap to that view (click again for the opposite), drag the gizmo to orbit; orbit pivots about the selection when there is one, else the model centre; smooth short transitions between views
 - [ ] Sketch canvas to match: middle-drag pans, wheel zooms toward the cursor, Home fits
 - [ ] Extend `--selftest` with real input for each gesture and key (camera state asserted, plus window-only screenshots of the gizmo and an orthographic preset); document the bindings in docs/navigation.md and a short README section
 - [ ] check: cargo build -p pm-app && cargo test -p pm-app
+
+### T44 export-regression · p:8 · m:sonnet · owns: crates/pm-brep/**, crates/pm-engine/**, crates/pm-app/src/workspace/selftest.rs, docs/engine.md · deps: T42 T43 · status: doing:T44
+- [ ] Reproduce: `PM_SELFTEST_ONLY=menus,exports ./run.sh selftest` fails "export step ... 0 bytes, logged=false" (and STL) on the caster example in the debug build; `PM_SELFTEST_ONLY=exports` alone passes; it passed before T42 raised the B-rep cap from 20 s to 60 s in pm-brep
+- [ ] Find the real cause (which part or parts spend the time, whether exports rebuild B-reps the mesher already built or already gave up on, whether the cap applies per part or per boolean) and fix it there: an export must reuse cached results and must never wait on a build that already timed out; do not just shorten the cap or lengthen the test's wait
+- [ ] Full `./run.sh selftest` passes (178 of 178) twice; `pm bench examples/v8.pmod` in release still builds the block exact; document `PARAMOD_BREP_TIMEOUT` in docs/engine.md
+- [ ] check: cargo test -p pm-brep -p pm-engine
 

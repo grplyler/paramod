@@ -297,21 +297,21 @@ dialog button:focus-visible { outline: 3px solid #7fb2f0; outline-offset: 2px; }
 
   <section aria-labelledby="h-motion">
     <h2 id="h-motion">Motion and sections</h2>
-    <p class="note">The V8 benchmark, <code style="font-family:var(--mono);font-size:13px">examples/v8.pmod</code>: 71 parts, 17 free joints (the crank plus 16 valve sliders), three studies. The two window captures come from the self-test run with the V8 opened in the real app, playing the kinematic study <code style="font-family:var(--mono);font-size:13px">show</code>. The test harness opens its model as <code style="font-family:var(--mono);font-size:13px">slider_crank.pmod</code>, so the title bar says that; the model on screen is the V8, which is also why Problems shows one warning (under load the block's exact B-rep build timed out and the SDF mesher took over).</p>
+    <p class="note">The V8 benchmark, <code style="font-family:var(--mono);font-size:13px">examples/v8.pmod</code>: 71 parts, 17 free joints (the crank plus 16 valve sliders), three studies. The two window captures come from the self-test run that opens the V8 in the real app and plays the kinematic study <code style="font-family:var(--mono);font-size:13px">show</code>; the block builds as exact B-rep with no warnings. The axis gizmo at the top right of the viewport is the Blender-style navigation control.</p>
     <div class="grid two">
       <figure>
-        <button type="button" data-zoom="screenshots/app-v8-motion.png" aria-label="Enlarge: the V8 playing in the Motion tab"><img src="screenshots/app-v8-motion.png" width="1440" height="932" alt="Paramod window showing the V8 engine in the 3D view with red valve covers, and the Motion tab open on study engine / show at frame 56 of 145 with the main crank joint at 275 degrees and mobility 17."></button>
+        <button type="button" data-zoom="screenshots/app-v8-motion.png" aria-label="Enlarge: the V8 playing in the Motion tab"><img src="screenshots/app-v8-motion.png" width="1440" height="932" alt="Paramod window titled v8.pmod showing the V8 engine in the 3D view with red valve covers and the axis gizmo at the top right, and the Motion tab open on study engine / show at frame 55 of 145 with the main crank joint at 270 degrees and mobility 17."></button>
         <figcaption>
-          <strong>Motion tab, V8 playing</strong>
-          <span>Study selector, Pause, Loop, speed, scrub bar, every joint's live value and a plot per joint. Frame 56 of 145, crank at 275&deg;. The outside of the engine hides the pistons; the cut shows them.</span>
+          <strong>Motion tab, V8 at frame 55</strong>
+          <span>Study selector, Play, Loop, speed, scrub bar, every joint&#39;s live value and a plot per joint. Frame 55 of 145, crank at 270&deg;, solved in 111 ms. The outside of the engine hides the pistons; the cut shows them.</span>
           <code>screenshots/app-v8-motion.png</code>
         </figcaption>
       </figure>
       <figure>
-        <button type="button" data-zoom="screenshots/app-v8-section.png" aria-label="Enlarge: the V8 with a hatched section in the viewport"><img src="screenshots/app-v8-section.png" width="1440" height="932" alt="Paramod window with the V8 cut open by a section plane at y = 0: capped, hatched faces on the block, heads and manifold, the Section controls (Y axis, Flip, Caps, Hatch) under the viewport, and the Motion tab below."></button>
+        <button type="button" data-zoom="screenshots/app-v8-section.png" aria-label="Enlarge: the V8 with a hatched section in the viewport"><img src="screenshots/app-v8-section.png" width="1440" height="932" alt="Paramod window titled v8.pmod in the orthographic right view with a section plane at x = -11.5: the cut passes through a cylinder pair, showing two pistons in their bores, the connecting rods, the crank throw with its counterweight, the camshaft and two valves, with the Section controls under the viewport and the Motion tab below."></button>
         <figcaption>
-          <strong>Section overlay with caps and hatch</strong>
-          <span>Section on, axis Y at 0, Flip, Caps and Hatch on, while the mechanism sits at frame 28. The cut is live and stays on during playback. The overlay's default planes sit at the middle of the model, so this is not the cleanest cut of the V8.</span>
+          <strong>Live section through a cylinder pair</strong>
+          <span>Right view (key 3, orthographic), Section on, axis X at &minus;11.5 with caps, at the first frame of the study. The cut is live: it follows the offset slider and stays on while the study plays.</span>
           <code>screenshots/app-v8-section.png</code>
         </figcaption>
       </figure>
