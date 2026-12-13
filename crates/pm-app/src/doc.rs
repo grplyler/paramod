@@ -20,6 +20,7 @@ pub fn lock(engine: &SharedEngine) -> MutexGuard<'_, Engine> {
 pub struct PartInfo {
     pub name: String,
     pub color: [f32; 4],
+    #[allow(dead_code)]
     pub material: Material,
 }
 
@@ -36,6 +37,8 @@ pub struct Snapshot {
     pub summary: Summary,
     pub meshes: Arc<Vec<PartMesh>>,
     pub drawings: Vec<String>,
+    /// Every `let x = sketch { }` as an editable doc (empty when the source has none).
+    pub sketches: Vec<pm_core::SketchDoc>,
 }
 
 #[derive(Debug)]
@@ -50,6 +53,27 @@ pub enum Request {
     Export(ExportFormat, PathBuf),
     /// Re-snapshot if the engine changed (sent by `on_change`).
     Refresh,
+    /// Design tools. Each answers with `DocMsg::OpDone(key, ..)` so the UI can show the engine's
+    /// refusal where the user acted.
+    UpdateSketch(pm_core::SketchDoc),
+    AddParam {
+        name: String,
+        value: Value,
+        kind: pm_core::ParamKind,
+        doc: String,
+    },
+    RenameParam(String, String),
+    RemoveParam(String),
+    /// Append source text (a new `let` or `part`).
+    Append(String),
+    /// Rewrite `part "name" = e` as `part "name" = (e) <op> <tool>` (join `+` or cut `-`).
+    WrapPart {
+        part: String,
+        op: char,
+        tool: String,
+        /// The `let` the tool uses; the part moves below it when it was written above.
+        needs: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +88,8 @@ pub enum DocMsg {
     Busy(bool),
     Log(LogLevel, String),
     Saved(PathBuf, String),
+    /// A design-tool request finished: its key and the engine's refusal, if any.
+    OpDone(String, Option<String>),
 }
 
 pub struct DocWorker {
@@ -146,6 +172,12 @@ fn worker(
                     | Request::Open(_)
                     | Request::New
                     | Request::NewFrom(_)
+                    | Request::UpdateSketch(_)
+                    | Request::AddParam { .. }
+                    | Request::RenameParam(..)
+                    | Request::RemoveParam(_)
+                    | Request::Append(_)
+                    | Request::WrapPart { .. }
             )
         });
         if rebuilds {
@@ -212,11 +244,41 @@ fn worker(
                         )))
                     }
                     Request::Refresh => Ok(None),
+                    Request::UpdateSketch(d) => {
+                        let r = lock(&engine).update_sketch(&d);
+                        Ok(Some(done("sketch", r)))
+                    }
+                    Request::AddParam {
+                        name,
+                        value,
+                        kind,
+                        doc,
+                    } => {
+                        let r = lock(&engine).add_param(&name, &value, &kind, &doc);
+                        Ok(Some(done("add-param", r)))
+                    }
+                    Request::RenameParam(a, b) => {
+                        let r = lock(&engine).rename_param(&a, &b);
+                        Ok(Some(done(&format!("param:{a}"), r)))
+                    }
+                    Request::RemoveParam(n) => {
+                        let r = lock(&engine).remove_param(&n);
+                        Ok(Some(done(&format!("param:{n}"), r)))
+                    }
+                    Request::Append(code) => {
+                        lock(&engine).append_code(&code);
+                        Ok(None)
+                    }
+                    Request::WrapPart { part, op, tool, needs } => {
+                        let mut g = lock(&engine);
+                        let r = wrap_part(g.source(), &part, op, &tool, &needs).map(|s| g.set_source(s));
+                        Ok(Some(done("wrap", r.map_err(anyhow::Error::msg))))
+                    }
                 }
             }));
             match res {
                 Ok(Ok(Some(m))) => {
-                    if matches!(m, DocMsg::Saved(..) | DocMsg::Log(..)) {
+                    if matches!(m, DocMsg::Saved(..) | DocMsg::Log(..) | DocMsg::OpDone(..)) {
                         force = true;
                     }
                     send(m)
@@ -259,6 +321,101 @@ fn worker(
             send(DocMsg::Busy(false));
         }
     }
+}
+
+fn done(key: &str, r: anyhow::Result<()>) -> DocMsg {
+    DocMsg::OpDone(key.to_string(), r.err().map(|e| format!("{e:#}")))
+}
+
+/// Turn `part "name" = e` into `part "name" = (e) op tool`: the statement runs from the `=` to the
+/// next line that starts a new top-level statement (or the end of the text, minus trailing blank
+/// and comment lines).
+pub fn wrap_part(src: &str, part: &str, op: char, tool: &str, needs: &str) -> Result<String, String> {
+    const STARTS: [&str; 12] = [
+        "part", "let", "param", "drawing", "assembly", "unit", "import", "fn", "comp", "asm",
+        "sketch", "//",
+    ];
+    let mut off = 0usize;
+    let mut found: Option<(usize, usize, usize)> = None; // (line start, expression start, end of the statement's lines)
+    let lines: Vec<&str> = src.split_inclusive('\n').collect();
+    let mut i = 0;
+    while i < lines.len() {
+        let l = lines[i];
+        let t = l.trim_start();
+        if l.len() == t.len() && t.starts_with("part") {
+            let rest = t["part".len()..].trim_start();
+            if let Some(r) = rest.strip_prefix('"')
+                && let Some(end) = r.find('"')
+                && &r[..end] == part
+                && let Some(eq) = r[end + 1..].trim_start().strip_prefix('=')
+            {
+                let expr_off = off + (l.len() - eq.len());
+                // Extent: following lines until a new statement at column 0.
+                let mut j = i + 1;
+                while j < lines.len() {
+                    let n = lines[j];
+                    let starts = n.len() == n.trim_start().len()
+                        && STARTS.iter().any(|k| n.starts_with(k));
+                    if starts {
+                        break;
+                    }
+                    j += 1;
+                }
+                // Drop trailing blank / comment lines from the statement.
+                while j > i + 1 {
+                    let n = lines[j - 1].trim();
+                    if n.is_empty() || n.starts_with("//") {
+                        j -= 1;
+                    } else {
+                        break;
+                    }
+                }
+                let end: usize = lines[..j].iter().map(|l| l.len()).sum();
+                found = Some((off, expr_off, end));
+                break;
+            }
+        }
+        off += l.len();
+        i += 1;
+    }
+    let Some((ls, a, b)) = found else {
+        return Err(format!("no part named \"{part}\" at the top level of the source"));
+    };
+    let body = src[a..b].trim_end_matches(['\n', '\r', ' ', '\t']);
+    let last = body.rsplit('\n').next().unwrap_or("");
+    let close = if last.contains("//") { "\n)" } else { ")" };
+    let stmt = format!(
+        "{} ({}{close} {op} ({tool})",
+        &src[ls..a],
+        body.trim_start()
+    );
+    // The tool uses a `let` written further down: move the statement below it (to the end).
+    let needs_at = src.lines().scan(0usize, |o, l| {
+        let at = *o;
+        *o += l.len() + 1;
+        Some((at, l))
+    }).find(|(_, l)| {
+        l.strip_prefix("let ").is_some_and(|r| r.trim_start().starts_with(needs) && !r.trim_start()[needs.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_'))
+    }).map(|(at, _)| at);
+    let mut out = String::with_capacity(src.len() + tool.len() + 16);
+    if needs_at.is_some_and(|n| n > ls) {
+        out.push_str(&src[..ls]);
+        out.push_str(src[b..].trim_start_matches('\n'));
+        if !out.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push('\n');
+        out.push_str(&stmt);
+        out.push_str(&src[a + body.len()..b]);
+        if !out.ends_with('\n') {
+            out.push('\n');
+        }
+    } else {
+        out.push_str(&src[..ls]);
+        out.push_str(&stmt);
+        out.push_str(&src[a + body.len()..]);
+    }
+    Ok(out)
 }
 
 fn count(s: &Snapshot, errors: bool) -> usize {
@@ -317,6 +474,7 @@ fn take_snapshot(e: &Engine) -> Snapshot {
         summary,
         meshes: Arc::new(e.meshes().to_vec()),
         drawings,
+        sketches: catch_unwind(AssertUnwindSafe(|| e.sketches())).unwrap_or_default(),
     }
 }
 
@@ -341,5 +499,29 @@ pub fn format_ext(f: ExportFormat) -> &'static str {
         ExportFormat::Pdf => "pdf",
         ExportFormat::Svg => "svg",
         ExportFormat::Png => "png",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wrap_part;
+
+    #[test]
+    fn wraps_a_part_statement() {
+        let src = "param a = 1\npart \"block\" = box(1, 2, 3)\n  |> color(\"red\") // keep\n\n// next\nlet z = 2\n";
+        let out = wrap_part(src, "block", '+', "s |> extrude(a)", "s").unwrap();
+        assert_eq!(
+            out,
+            "param a = 1\npart \"block\" = (box(1, 2, 3)\n  |> color(\"red\") // keep\n) + (s |> extrude(a))\n\n// next\nlet z = 2\n"
+        );
+        let out = wrap_part("part \"b\" = box(1,1,1)", "b", '-', "t", "t").unwrap();
+        assert_eq!(out, "part \"b\" = (box(1,1,1)) - (t)");
+        let moved = "param a = 1\npart \"b\" = box(1, 1, 1)\n  |> color(\"red\")\nlet s = sketch { }\n\ndrawing \"d\" { }\n";
+        let out = wrap_part(moved, "b", '+', "s |> extrude(a)", "s").unwrap();
+        assert_eq!(
+            out,
+            "param a = 1\nlet s = sketch { }\n\ndrawing \"d\" { }\n\npart \"b\" = (box(1, 1, 1)\n  |> color(\"red\")) + (s |> extrude(a))\n"
+        );
+        assert!(wrap_part(src, "nope", '+', "t", "t").is_err());
     }
 }

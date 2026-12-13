@@ -364,9 +364,9 @@ const TB_Y: f32 = 18.;
 const TAB_Y: f32 = 609.;
 // Bool and choice param controls on the controls test model (see 20-controls.png).
 const TOGGLE_X: f32 = 27.;
-const TOGGLE_Y: f32 = 227.;
+const TOGGLE_Y: f32 = 299.;
 const SELECT_X: f32 = 100.;
-const SELECT_Y: f32 = 282.;
+const SELECT_Y: f32 = 354.;
 
 async fn script(d: &mut Drv) {
     if true {
@@ -1161,6 +1161,197 @@ async fn script(d: &mut Drv) {
             format!("open={open:?} style={st:?}"),
         );
         d.shot("23-select-picked").await;
+    }
+
+    if d.want("tools") {
+        // ---- workspace tools (T26): params manager, parts tree, Create dialogs, sketch mode ----
+        use super::tools::DialogKind;
+        let src = "unit mm\nparam w = 40 [10..100] \"Width\"\nparam t = 6 [2..20] \"Thick\"\npart \"base\" = box(w, w, t)\npart \"post\" = cyl(d = 10, h = 30) |> move(0, 0, t)\nlet sk = sketch on xy {\n  point a = [0, 0]; point b = [20, 0]; point c = [20, 20]; point d = [0, 20]\n  line ab = a b; line bc = b c; line cd = c d; line da = d a\n}\n".to_string();
+        d.act(move |w, _, cx| w.open_example(src, cx));
+        d.idle().await;
+        d.sleep(400).await;
+        // Parameters: add through the dialog.
+        d.act(|w, win, cx| {
+            w.open_dialog(DialogKind::AddParam, win, cx);
+            let ins = w.tools.dialog.as_ref().map(|d| d.inputs.clone()).unwrap_or_default();
+            for (e, t) in ins.iter().zip(["gap", "3", "0", "10", "1", "Gap"]) {
+                e.update(cx, |e, cx| e.set_text(t, cx));
+            }
+        });
+        d.shot("30-add-param-dialog").await;
+        d.act(|w, _, cx| w.submit_dialog(cx));
+        d.idle().await;
+        let added = d.until(5_000, |w, _| w.snap.params.iter().any(|p| p.name == "gap")).await;
+        d.check("params: Add parameter dialog adds `gap` to the source", added, "");
+        // Adding the same name again must be refused and shown in the dialog.
+        d.act(|w, win, cx| {
+            w.open_dialog(DialogKind::AddParam, win, cx);
+            let ins = w.tools.dialog.as_ref().map(|d| d.inputs.clone()).unwrap_or_default();
+            for (e, t) in ins.iter().zip(["gap", "3"]) {
+                e.update(cx, |e, cx| e.set_text(t, cx));
+            }
+            w.submit_dialog(cx);
+        });
+        d.idle().await;
+        let err = d.until(5_000, |w, _| w.tools.dialog.as_ref().is_some_and(|d| d.error.is_some())).await;
+        let msg = d.read(|w, _| w.tools.dialog.as_ref().and_then(|d| d.error.clone()));
+        d.check("params: adding a duplicate shows the engine refusal inline", err, format!("{msg:?}"));
+        d.shot("31-add-param-refused").await;
+        d.act(|w, _, cx| w.close_dialog(cx));
+        // Rename and delete.
+        d.act(|w, _, _| w.doc.send(Request::RenameParam("gap".into(), "clearance".into())));
+        d.idle().await;
+        let renamed = d.until(5_000, |w, _| w.snap.params.iter().any(|p| p.name == "clearance")).await;
+        d.check("params: rename gap -> clearance", renamed, "");
+        d.act(|w, _, _| w.doc.send(Request::RemoveParam("w".into())));
+        d.idle().await;
+        let refused = d.until(5_000, |w, _| w.tools.op_errors.contains_key("w")).await;
+        let still = d.read(|w, _| w.snap.params.iter().any(|p| p.name == "w"));
+        d.check(
+            "params: deleting a used param is refused with a message, param stays",
+            refused && still,
+            format!("{:?}", d.read(|w, _| w.tools.op_errors.get("w").cloned())),
+        );
+        d.shot("32-param-refusal").await;
+        d.act(|w, _, _| w.doc.send(Request::RemoveParam("clearance".into())));
+        d.idle().await;
+        let gone = d.read(|w, _| !w.snap.params.iter().any(|p| p.name == "clearance"));
+        d.check("params: deleting an unused param removes it", gone, "");
+        // Parts tree: hide, isolate, select.
+        let tris = d.tris();
+        d.act(|w, _, cx| {
+            let keys = vec!["i:/post".to_string()];
+            w.toggle_hidden(&keys, cx);
+        });
+        d.idle().await;
+        let hidden = d.read(|w, _| w.hidden_parts());
+        d.check("tree: hiding a row drops its part from the viewport meshes", hidden.len() == 1, format!("{hidden:?} (of {tris} tris)"));
+        d.shot("33-tree-hidden").await;
+        d.act(|w, _, cx| w.toggle_hidden(&["i:/post".to_string()], cx));
+        d.act(|w, _, cx| {
+            let k = "i:/base".to_string();
+            w.isolate(&k, &[k.clone()], cx);
+        });
+        let one = d.read(|w, cx| w.viewport.read(cx).probe().3 != (0, 0));
+        d.check("tree: isolate keeps only the chosen part", one, "");
+        d.shot("34-tree-isolated").await;
+        d.act(|w, _, cx| {
+            let k = "i:/base".to_string();
+            w.isolate(&k, &[k.clone()], cx);
+            w.select_part(Some(1), cx);
+        });
+        let sel = d.read(|w, cx| w.viewport.read(cx).selected());
+        d.check("tree: selecting a row highlights the part in the viewport", sel == Some(1), format!("{sel:?}"));
+        // New sketch -> sketch mode -> Finish.
+        d.act(|w, win, cx| {
+            w.open_dialog(DialogKind::NewSketch, win, cx);
+            if let Some(d) = w.tools.dialog.as_mut() {
+                d.plane = 1;
+            }
+            let ins = w.tools.dialog.as_ref().map(|d| d.inputs.clone()).unwrap_or_default();
+            ins[0].update(cx, |e, cx| e.set_text("t * 2", cx));
+        });
+        d.shot("35-new-sketch-dialog").await;
+        d.act(|w, _, cx| w.submit_dialog(cx));
+        d.idle().await;
+        let in_mode = d.until(8_000, |w, _| w.tools.sketch.is_some()).await;
+        d.note("source after New sketch", d.read(|w, _| w.snap.source.clone()).replace('\n', " | "));
+        d.check("sketch: New sketch appends code and enters sketch mode", in_mode, "needs pm-lang sketches (T21)");
+        d.sleep(300).await;
+        d.shot("36-sketch-mode").await;
+        d.act(|w, _, cx| w.exit_sketch(cx));
+        let out = d.read(|w, _| w.tools.sketch.is_none());
+        d.check("sketch: Finish returns to the 3D view", out, "");
+        // The empty sketch is an error for the evaluator; drop it so later builds can change meshes.
+        d.act(|w, _, _| {
+            let src = w.snap.source.replace("let sketch1 = sketch on xz offset t * 2 { }\n", "");
+            w.doc.send(Request::SetSource(src));
+        });
+        d.idle().await;
+        // Extrude dialog as a new part, with a parameter for the distance.
+        let parts0 = d.read(|w, _| w.snap.parts.len());
+        d.act(|w, win, cx| {
+            w.open_dialog(DialogKind::Extrude, win, cx);
+            if let Some(d) = w.tools.dialog.as_mut() {
+                d.make_param = true;
+            }
+            let ins = w.tools.dialog.as_ref().map(|d| d.inputs.clone()).unwrap_or_default();
+            ins[0].update(cx, |e, cx| e.set_text("12", cx));
+        });
+        d.shot("37-extrude-dialog").await;
+        d.act(|w, _, cx| w.submit_dialog(cx));
+        d.idle().await;
+        d.note("source after Extrude", d.read(|w, _| w.snap.source.clone()).replace('\n', " | "));
+        let parts1 = d.read(|w, _| w.snap.parts.len());
+        let has_param = d.read(|w, _| w.snap.params.iter().any(|p| p.name == "extrude1_dist"));
+        d.check("create: Extrude as a new part adds a part and a param", parts1 == parts0 + 1 && has_param, format!("{parts0} -> {parts1}, param {has_param}"));
+        d.shot("38-after-extrude").await;
+        // Join a second extrude to `base`.
+        let tris0 = d.tris();
+        d.act(|w, win, cx| {
+            w.open_dialog(DialogKind::Extrude, win, cx);
+            if let Some(d) = w.tools.dialog.as_mut() {
+                d.mode = 1;
+                d.target = Some("base".into());
+            }
+            let ins = w.tools.dialog.as_ref().map(|d| d.inputs.clone()).unwrap_or_default();
+            ins[0].update(cx, |e, cx| e.set_text("t * 3", cx));
+            w.submit_dialog(cx);
+        });
+        d.idle().await;
+        let (parts2, tris1) = (d.read(|w, _| w.snap.parts.len()), d.tris());
+        let joined = d.read(|w, _| w.snap.source.contains("part \"base\" = (box(w, w, t)) + (sk |> extrude(t * 3))"));
+        d.check("create: Extrude with Join rewrites the target part and keeps the part count", joined && parts2 == parts1 && tris1 != tris0, format!("parts {parts1} -> {parts2}, tris {tris0} -> {tris1}, joined {joined}"));
+        d.note("after Join", d.read(|w, _| format!("{} || {:?}", w.snap.source.replace('\n', " | "), w.snap.diagnostics.iter().map(|x| x.message.clone()).collect::<Vec<_>>())));
+        d.shot("39-after-join").await;
+    }
+
+    if d.want("assembly") {
+        // ---- assembly tree on the bundled table example (real file, so its imports resolve) ----
+        d.act(|w, _, _| w.doc.send(Request::Open(PathBuf::from("examples/table.pmod"))));
+        d.idle().await;
+        d.sleep(600).await;
+        let asm = d.read(|w, _| w.first_assembly());
+        d.check("assembly: tree has an assembly node with instances", asm.as_ref().is_some_and(|a| !a.1.is_empty()), format!("{:?}", asm.as_ref().map(|a| (&a.0, a.1.len()))));
+        d.shot("40-assembly-tree").await;
+        if let Some((key, leaves)) = asm {
+            // collapse
+            let k2 = key.clone();
+            d.act(move |w, _, cx| {
+                w.tools.collapsed.insert(k2);
+                cx.notify();
+            });
+            d.sleep(300).await;
+            d.shot("41-assembly-collapsed").await;
+            d.act(|w, _, cx| {
+                w.tools.collapsed.clear();
+                cx.notify();
+            });
+            // hide the whole assembly, then show it again
+            let l2 = leaves.clone();
+            d.act(move |w, _, cx| w.toggle_hidden(&l2, cx));
+            let n = d.read(|w, _| w.hidden_parts().len());
+            d.check("assembly: eye on the assembly hides every instance", n == leaves.len(), format!("{n} of {}", leaves.len()));
+            d.shot("42-assembly-hidden").await;
+            let l2 = leaves.clone();
+            d.act(move |w, _, cx| w.toggle_hidden(&l2, cx));
+            // isolate one instance
+            let one = vec![leaves[0].clone()];
+            let (k, o2) = (leaves[0].clone(), one.clone());
+            d.act(move |w, _, cx| w.isolate(&k, &o2, cx));
+            let n = d.read(|w, _| w.hidden_parts().len());
+            d.check("assembly: isolate keeps one instance visible", n + 1 == leaves.len(), format!("{n} hidden of {}", leaves.len()));
+            d.shot("43-assembly-isolated").await;
+            d.act(|w, _, cx| {
+                w.tools.hidden.clear();
+                w.tools.isolated = None;
+                w.push_meshes(cx);
+                w.select_part(Some(0), cx);
+            });
+            let sel = d.read(|w, cx| w.viewport.read(cx).selected());
+            d.check("assembly: selecting an instance row selects it in the viewport", sel == Some(0), format!("{sel:?}"));
+            d.shot("44-assembly-selected").await;
+        }
     }
 }
 

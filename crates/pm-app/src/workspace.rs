@@ -4,9 +4,11 @@ use crate::chat::ChatPanel;
 use crate::doc::{self, DocMsg, DocWorker, LogLevel, Request, Snapshot};
 use crate::editor::{EditorEvent, EditorOpts, TextEditor};
 use crate::theme::Theme;
+use crate::sketch::SketchEditor;
 use crate::viewport::{Viewport, ViewportEvent};
 use crate::widgets::{
-    self, button, empty_note, icon_button, section_header, select, slider, splitter, tabs, toggle,
+    self, button, empty_note, icon_button, primary_button, section_header, select, slider, splitter,
+    tabs, toggle,
 };
 use futures::StreamExt;
 use gpui::{
@@ -23,6 +25,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 pub mod selftest;
+mod tools;
 use std::time::{Duration, Instant};
 
 actions!(
@@ -143,6 +146,8 @@ pub struct Workspace {
 
     editor: Entity<TextEditor>,
     viewport: Entity<Viewport>,
+    sketch_ed: Entity<SketchEditor>,
+    tools: tools::Tools,
     chat: Entity<ChatPanel>,
     pending_edit: bool,
     /// Source sent to the engine whose rebuild has not finished.
@@ -198,7 +203,8 @@ impl Workspace {
         let editor = cx.new(|cx| TextEditor::new(EditorOpts::code(), "", cx));
         let viewport = cx.new(|cx| Viewport::new(window, cx));
         let chat = cx.new(|cx| ChatPanel::new(engine.clone(), window, cx));
-        let mut subs = vec![];
+        let (sketch_ed, sketch_sub) = Self::new_sketch_editor(window, cx);
+        let mut subs = vec![sketch_sub];
         subs.push(
             cx.subscribe(&editor, |w: &mut Self, _, ev: &EditorEvent, cx| {
                 if let EditorEvent::Changed = ev {
@@ -210,6 +216,9 @@ impl Workspace {
             cx.subscribe(&viewport, |w: &mut Self, _, ev: &ViewportEvent, cx| {
                 if let ViewportEvent::Selected(p) = ev {
                     w.selected_part = *p;
+                    if let Some(i) = *p {
+                        w.reveal_part(i);
+                    }
                     cx.notify();
                 }
             }),
@@ -248,6 +257,8 @@ impl Workspace {
             focus: cx.focus_handle(),
             editor,
             viewport,
+            sketch_ed,
+            tools: tools::Tools::default(),
             chat,
             pending_edit: false,
             inflight: None,
@@ -295,8 +306,10 @@ impl Workspace {
                     self.param_drafts.clear();
                     self.inflight = None;
                     self.sync_editor(cx);
+                    self.tools_after_build();
                 }
             }
+            DocMsg::OpDone(key, err) => self.on_op_done(&key, err, cx),
             DocMsg::Log(l, t) => self.push_log(l, t),
             DocMsg::Saved(p, src) => {
                 self.saved_source = src;
@@ -324,11 +337,9 @@ impl Workspace {
             .map(|d| (d.span.start..d.span.end, d.severity))
             .collect();
         self.editor.update(cx, |e, cx| e.set_diagnostics(diags, cx));
-        if !std::sync::Arc::ptr_eq(&self.snap.meshes, &s.meshes) || s.revision != self.snap.revision
-        {
-            let (m, r) = (s.meshes.clone(), s.revision);
-            self.viewport.update(cx, |v, cx| v.set_meshes(m, r, cx));
-        } // Refresh param text fields that are not being edited.
+        let meshes_changed =
+            !std::sync::Arc::ptr_eq(&self.snap.meshes, &s.meshes) || s.revision != self.snap.revision;
+        // Refresh param text fields that are not being edited.
         for p in &s.params {
             if let Some(inp) = self.param_inputs.get(&p.name) {
                 let txt = value_text(&p.value);
@@ -347,6 +358,10 @@ impl Workspace {
             self.selected_part = None;
         }
         self.snap = s;
+        if meshes_changed {
+            self.push_meshes(cx);
+        }
+        self.tools_after_snapshot(cx);
         if sync {
             self.sync_editor(cx);
         }
@@ -823,7 +838,8 @@ impl Workspace {
                                     .priority(2),
                                 )
                             }),
-                    ),
+                    )
+                    .child(self.render_create_menu(cx)),
             )
             .child(
                 div()
@@ -892,86 +908,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        // Parts tree.
-        let mut parts = div().flex().flex_col().pb(px(6.));
-        if self.snap.parts.is_empty() {
-            parts = parts.child(empty_note(if self.busy {
-                "Building…"
-            } else {
-                "No parts. Add `part \"name\" = …` to the code."
-            }));
-        }
-        for (i, p) in self.snap.parts.iter().enumerate() {
-            let sel = self.selected_part == Some(i);
-            let backend = self
-                .snap
-                .summary
-                .parts
-                .get(i)
-                .map(|s| s.backend.clone())
-                .or_else(|| {
-                    self.snap
-                        .meshes
-                        .iter()
-                        .find(|m| m.part == i)
-                        .map(|m| match m.backend {
-                            pm_core::Backend::Brep => "brep".into(),
-                            pm_core::Backend::Sdf => "sdf".into(),
-                        })
-                });
-            let [r, g, b, _] = p.color;
-            let swatch = gpui::Rgba {
-                r: srgb(r),
-                g: srgb(g),
-                b: srgb(b),
-                a: 1.0,
-            };
-            parts = parts.child(
-                div()
-                    .id(SharedString::from(format!("part-{i}")))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .h(px(26.))
-                    .px(px(12.))
-                    .cursor_pointer()
-                    .text_size(px(12.))
-                    .text_color(Theme::text())
-                    .when(sel, |d| d.bg(Theme::accent_soft()))
-                    .hover(|s| s.bg(Theme::hover()))
-                    .on_click(cx.listener(move |w, _, _, cx| {
-                        let next = if w.selected_part == Some(i) {
-                            None
-                        } else {
-                            Some(i)
-                        };
-                        w.select_part(next, cx);
-                    }))
-                    .child(
-                        div()
-                            .size(px(10.))
-                            .rounded(px(2.))
-                            .bg(swatch)
-                            .border_1()
-                            .border_color(Theme::border_strong()),
-                    )
-                    .child(div().flex_1().child(p.name.clone()))
-                    .child(
-                        div()
-                            .text_size(px(10.))
-                            .text_color(Theme::text_faint())
-                            .child(format!("{:?}", p.material).to_lowercase()),
-                    )
-                    .when_some(backend, |d, b| {
-                        d.child(
-                            div()
-                                .text_size(px(10.))
-                                .text_color(Theme::text_faint())
-                                .child(b),
-                        )
-                    }),
-            );
-        }
+        let parts = self.render_parts_tree(cx);
+        let sketches = self.render_sketches_section(cx);
 
         // Params.
         let mut params = div().flex().flex_col().gap(px(2.)).pb(px(10.));
@@ -995,7 +933,10 @@ impl Workspace {
             .child(section_header("PARTS"))
             .child(parts)
             .child(div().h(px(1.)).bg(Theme::border()))
-            .child(section_header("PARAMETERS"))
+            .child(section_header("SKETCHES"))
+            .child(sketches)
+            .child(div().h(px(1.)).bg(Theme::border()))
+            .child(self.render_params_header(cx))
             .child(params)
     }
 
@@ -1053,16 +994,12 @@ impl Workspace {
             .get(&name)
             .cloned()
             .unwrap_or(p.value.clone());
+        let (head, err) = self.param_chrome(&name, cx);
         let label = div()
             .flex()
             .justify_between()
             .items_center()
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(Theme::text())
-                    .child(name.clone()),
-            )
+            .child(head)
             .when(!p.doc.is_empty(), |d| {
                 d.child(
                     div()
@@ -1189,6 +1126,7 @@ impl Workspace {
             .py(px(5.))
             .child(label)
             .child(control)
+            .when_some(err, |d, e| d.child(e))
             .into_any_element()
     }
 
@@ -1612,6 +1550,9 @@ impl Render for Workspace {
             _ => None,
         };
 
+        if std::mem::take(&mut self.tools.focus_sketch) && self.tools.sketch.is_some() {
+            window.focus(&self.sketch_ed.focus_handle(cx), cx);
+        }
         let toolbar = self.render_toolbar(cx);
         let mut middle = div().flex().flex_row().flex_1().min_h_0();
         if self.left_open {
@@ -1641,7 +1582,14 @@ impl Render for Workspace {
             .flex_1()
             .min_w_0()
             .h_full()
-            .child(div().flex_1().min_h_0().child(self.viewport.clone()));
+            .child({
+                let area = div().flex_1().min_h_0();
+                if self.tools.sketch.is_some() {
+                    area.child(self.render_sketch_area(cx))
+                } else {
+                    area.child(self.viewport.clone())
+                }
+            });
         if self.drawer_open {
             centre = centre
                 .child(splitter("split-drawer", false).on_mouse_down(
@@ -1683,9 +1631,11 @@ impl Render for Workspace {
                 );
         }
         let status = self.render_status(cx);
+        let dialog = self.render_dialog(cx);
 
         div()
             .id("workspace")
+            .relative()
             .key_context("Workspace")
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::new_file))
@@ -1713,6 +1663,7 @@ impl Render for Workspace {
             .child(toolbar)
             .child(middle)
             .child(status)
+            .children(dialog)
     }
 }
 
