@@ -25,6 +25,15 @@ Claude Code) edits the same file, renders it and reads the drawing sheets to che
   hole and radius callouts and a title block. Mechanical or architectural style, PDF or SVG.
 - **Non-photoreal renderer.** wgpu shading with edges, ambient occlusion and shadows; light and
   dark themes; PNG export.
+- **Motion.** `mechanism` blocks join assembly parts with revolute, slider, cylindrical, ball and
+  fixed joints and gear couplings; `motion` blocks drive them. An exact constraint solver closes
+  loops (slider-cranks, a V8's eight of them) to 1e-11, reports mobility, and plays in the viewport.
+- **Simulation.** `kind dynamic` studies run on rapier3d: gravity, motors, loads that follow the
+  crank angle, a speed-proportional `brake`, so an engine can spin itself up.
+- **Section view.** A live cut through the 3D view (X, Y or Z, capped and hatched, still on while
+  the mechanism plays), and the same cut in PNG export.
+- **A V8 benchmark.** [`examples/v8.pmod`](examples/v8.pmod): 71 parts, a parametric 90 degree
+  V8 with crank, cam, rods, pistons and 16 valves that runs, sections and rebuilds from six params.
 - **Agent-ready.** One tool registry is served over MCP (stdio or HTTP) and to the in-app chat.
 - **Exports:** STEP, STL, PNG, PDF, SVG.
 
@@ -47,6 +56,9 @@ Headless, through the `pm` CLI (no window needed):
 ./run.sh pm params examples/gear.pmod                 # list params
 ./run.sh pm build examples/gear.pmod --out out        # STEP + PDF + PNG (default set)
 ./run.sh pm build examples/gear.pmod --out out --stl --svg   # or pick formats: --step --stl --pdf --svg --png
+./run.sh pm motion examples/v8.pmod --out out/v8 --study show --frames 48 --gif   # solve a study, render frames + GIF
+./run.sh pm bench examples/v8.pmod                    # build, motion solve and render timings
+./run.sh pm build examples/v8.pmod --out out --png --section x=-11.5,hatch   # PNG cut open (x=OFFSET, ,flip ,nocaps)
 ```
 
 Chat needs `ANTHROPIC_API_KEY` (or `api_key = "..."` in `~/.config/paramod/settings.toml`);
@@ -120,6 +132,104 @@ Drawing an assembly shows every instance and a parts list; a drawing named after
 placed several times shows one copy. Sheets default to US Letter (landscape). Full rules are in
 [`docs/lang.md`](docs/lang.md).
 
+## Motion, simulation and section views
+
+Joints and studies live in the same file as the geometry. This is a complete slider-crank (a
+trimmed [`crates/pm-engine/tests/slider_crank.pmod`](crates/pm-engine/tests/slider_crank.pmod));
+`pm check` passes it, and `pm motion` solves 25 frames at mobility 1 in about 1 ms with a loop
+residual of 1e-10:
+
+```
+unit mm
+param crank_r = 20 [10..30] "Crank radius"
+param rod_len = 120 [80..200] "Connecting rod length"
+param rpm     = 60 [1..600] "Crank speed"
+
+let h    = sqrt(rod_len * rod_len - crank_r * crank_r)   // wrist height with the pin level
+let tilt = asin(crank_r / rod_len)
+
+let block  = comp("block", box(120, 40, 10) |> move(-60, -25, -50))
+let crank  = comp("crank", (cyl(r = 30, h = 10) |> rot(90, 0, 0) |> move(0, 5, 0))
+                         + (cyl(d = 10, h = 22) |> rot(90, 0, 0) |> move(crank_r, 11, 0)))
+let rod    = comp("rod", box(10, 6, rod_len) |> move(-5, -3, 0) |> rot(0, -tilt, 0) |> move(crank_r, 0, 0))
+let piston = comp("piston", cyl(d = 34, h = 35) |> move(0, 0, h - 10))
+assembly "engine" = [block, crank, rod, piston]
+
+mechanism "crank" = [
+  ground("block"),
+  revolute("main",  "block", "crank",  at = [0, 0, 0],       axis = [0, 1, 0]),
+  revolute("pin",   "crank", "rod",    at = [crank_r, 0, 0], axis = [0, 1, 0]),
+  revolute("wrist", "rod",   "piston", at = [0, 0, h],       axis = [0, 1, 0]),
+  slider("bore",    "block", "piston", at = [0, 0, h],       axis = [0, 0, 1]),
+]
+
+motion "run" {
+  duration 1
+  fps 24
+  drive "main" = 360 * rpm / 60 * t      // degrees, t in seconds
+}
+```
+
+`at` and `axis` are ordinary expressions in world space at the as-built pose, so the joints follow
+the params. A body is an instance name or an assembly path; parts named in no joint belong to the
+ground. A **kinematic** study (the default) drives joints by expression of `t` and solves every
+frame exactly; its frame at any time is reproducible, and it also gives mobility and the torque the
+driver sees (inverse dynamics). A **dynamic** study hands the same joints to rapier3d:
+
+```
+motion "spin" {
+  kind dynamic                           // rapier3d: gravity, masses from density, loads
+  duration 2
+  fps 200
+  load "main" = if t < 0.2 then 2 else 0 // N·m starter torque for 0.2 s ...
+  brake "main" = 0.05                    // ... then -0.05 N·m per rad/s of crank speed
+}
+```
+
+(Appended to the model above, `pm check` passes and `pm motion --study spin` solves 401 frames in
+about 0.3 s.) `load "bore 1" by "main" over 720 = gas(a)` makes a load follow a joint's value
+instead of time, so a cylinder fires at its own crank angle however fast the crank turns.
+
+In the app, a **Motion** tab in the bottom drawer holds the study selector, play, loop and speed,
+a scrub bar, every joint's live value (drag a free joint's slider to pose the mechanism by hand) and
+a plot of any joint value or driver effort. Playback moves the parts on the GPU without
+re-meshing. The **Section** pill in the viewport adds the cut: axis X, Y or Z, an offset slider
+over the model bounds, Flip, Caps and Hatch. Full rules: [`docs/motion.md`](docs/motion.md) and
+[`docs/section.md`](docs/section.md).
+
+![The V8 in the app: Motion tab, study show, crank at 275 degrees](docs/screenshots/app-v8-motion.png)
+
+### The V8
+
+[`examples/v8.pmod`](examples/v8.pmod) is the stress test: a parametric cross-plane V8 (bore 101.6,
+stroke 88.4, firing order 1-8-4-3-6-5-7-2) as an assembly of a block, heads, a four-throw crank,
+a gear-driven cam with sixteen lobes, eight rods, eight pistons, sixteen valves and the outside
+(valve covers, intake, exhaust, timing cover, pulley). Six params (`bore`, `stroke`, `rod_len`,
+`bank_angle`, `deck`, `rpm`) rebuild it; changing `stroke` rebuilds two definitions. Three studies:
+`run` (kinematic, 720 degrees at `rpm`), `show` (the same cycle at 30 rpm, 5 degree frames, for
+watching) and `spinup` (dynamic: a 0.1 s starter, then only the gas loads against a brake, and it
+settles near 3100 rpm by itself). The cut below is `pm motion examples/v8.pmod --out out/v8 --study
+show --frames 48 --gif --view right --section x=-11.5 --size 360x320`, a section through cylinder 1
+(cylinder 2 is cut off-centre):
+
+![Animated section through the V8: pistons moving in the bores, crank and cam turning](docs/screenshots/v8-section.gif)
+
+| Rear quarter | Section at x = -11.5, cylinder 1 at top dead centre |
+| --- | --- |
+| <img src="docs/screenshots/v8-iso.png" alt="Render of the V8 from the rear quarter"> | <img src="docs/screenshots/v8-section.png" alt="Section through cylinder 1 of the V8 seen from the rear"> |
+
+Measured on an Apple M1 Pro with other builds running (load average 18 to 24), release build:
+
+| | |
+| --- | --- |
+| `pm bench examples/v8.pmod` build | 17.6 s, 71 parts, 537859 triangles, all exact B-rep |
+| `run`: 41 frames, mobility 17 | 38 ms |
+| `show`: 145 frames | 184 ms |
+| `spinup`: 1501 frames, dynamic | 3.0 s |
+| render, 960x720 iso PNG | 297 ms (includes renderer start-up) |
+
+Details, interference checks and the net torque curve are in [`docs/v8.md`](docs/v8.md).
+
 ## Examples
 
 All in [`examples/`](examples/); the app's **Examples** menu opens them, and `pm check` verifies them.
@@ -128,6 +238,8 @@ All in [`examples/`](examples/); the app's **Examples** menu opens them, and `pm
 | --- | --- | --- |
 | <img src="docs/screenshots/render-bracket.png" alt="bracket"><br>**bracket**: perforated plate, parametric hole row, section view | <img src="docs/screenshots/render-housing.png" alt="housing"><br>**housing**: flanged bearing housing with bolt circle, stepped bore and radial port | <img src="docs/screenshots/render-enclosure.png" alt="enclosure"><br>**enclosure**: filleted, shelled case with vents, screw bosses and a lid (SDF kernel) |
 | <img src="docs/screenshots/render-gear.png" alt="gear"><br>**gear**: spur gear from one computed polygon, lightening holes and keyway | <img src="docs/screenshots/render-wall.png" alt="wall"><br>**wall**: recessed-panel wall in inches, architectural sheet with feet-inches dimensions | <img src="docs/screenshots/render-pavilion.png" alt="pavilion"><br>**pavilion**: slab, columns and gabled roof in feet, plan and elevations |
+
+Motion example: **v8** ([`examples/v8.pmod`](examples/v8.pmod)), described above.
 
 Assembly and sketch examples (round 2):
 
@@ -165,7 +277,8 @@ claude mcp add paramod -- ./run.sh pm mcp examples/bracket.pmod
 Run these from the repository root, or give `claude mcp add` an absolute path to `run.sh`.
 
 Tools: `lang_reference`, `get_source`, `set_source`, `edit_source`, `list_params`, `set_params`,
-`describe_model`, `render_view`, `render_drawing`, `export`, `list_examples`, `get_example`. The
+`describe_model`, `list_sketches`, `render_view` (takes `motion`, `time` and `section`), `list_mechanisms`,
+`run_motion`, `render_drawing`, `export`, `list_examples`, `get_example`. The
 agent reads the language reference, writes or patches source, gets diagnostics back, renders the
 solid and the drawing sheets as images and fixes what it sees. Details in
 [`docs/engine.md`](docs/engine.md).
@@ -214,6 +327,28 @@ keeps the last good meshes while the source has errors so the viewport never goe
 - **Drawings are generated, not hand-edited.** Views and dimensions are placed automatically. Some
   measurements on curved parts come from tessellated geometry, so a value can differ in the last
   digit from the true curve.
+- **The V8's valves are held shut in the dynamic study.** A `drive` follows time, not crank angle, and
+  a `gear` coupling is linear, so a lift profile driven in a free-running study would be out of
+  phase. `spinup` holds all 16 valves closed; the kinematic studies (`run`, `show`) lift them from
+  the crank angle. Pushrods, lifters and rockers are not modelled, so the cam turns but nothing
+  rides on it.
+- **Mobility of the V8 is 17, not 1.** The crank train is 1; the 16 valve sliders are free joints
+  that the studies drive. Holding the valves (as the test does) gives 1.
+- **Collisions are effectively off for heavy parts.** The dynamic solver only collides parts under
+  4000 triangles (convex decomposition of big meshes is too slow); every V8 moving part is larger,
+  so `spinup` is joints, loads and inertia only. Interference was checked on the kinematic frames
+  by vertex tests (0 inside) and clearance arithmetic, not by a mesh-to-mesh collision test.
+- **The V8 block sits near the exact B-rep time budget.** It takes about 15 to 20 s of a 20 s
+  default cap, depending on machine load. On a loaded machine (load average about 19) one `pm build`
+  and one app start hit the cap, warned, and fell back to the SDF mesher (faceted, about 764000
+  triangles, STEP not exact) while `pm bench` on the same machine, seconds apart, stayed exact;
+  `PARAMOD_BREP_TIMEOUT=60` (seconds) avoids it. `bank_angle` 60 and 120 build but the block falls
+  back to SDF.
+- **Section planes are axis aligned**, so a cut along a 45 degree bank is not possible; "through one
+  cylinder" means a cut across the crank. Section renders from `pm build --png --section` use the
+  iso view only; `pm motion --view right --section ...` gives a straight-on cut.
+- **Dynamic joints are impulse joints**, so they open up a little under large loads (the
+  V8 `spinup` stays within 0.02 mm at 16 substeps per frame); kinematic frames close to 1e-11.
 - **Chat is not verified against the live Anthropic API.** It runs end to end against a local mock
   server in the app's self-test; no real-API session has been recorded. MCP over stdio was checked
   by hand with a JSON-RPC handshake and tool listing.
@@ -224,16 +359,9 @@ keeps the last good meshes while the source has errors so the viewport never goe
 
 ## Roadmap
 
-Round 2 is **in progress** and not in the current build:
-
-- **Sketch tools:** a Fusion-style in-app sketch editor (lines, rectangles, circles, arcs, construction
-  geometry, dimensions that accept param expressions, constraint tools), sketches on the XY/XZ/YZ planes, and extrude/revolve tools that append
-  code to the model.
-- **Parameters manager:** add, rename and delete params from the app.
-- **Assemblies:** the language side has shipped (see "Assemblies" above); the app's assembly tree (expand, hide, isolate) is in progress.
-- **Sheet size:** Letter is now the default drawing sheet (`sheet A3` etc. in a drawing, or `pm build --sheet`); the in-app selector is in progress.
-
-Not planned yet: sketching on a model face, and joints or motion between assembly parts.
+Round 2 (a Fusion-style sketch editor, a parameters manager, an assembly tree, a sheet size selector)
+and round 3 (motion, simulation, section view, the V8) are in the build. Not planned yet: sketching
+on a model face, and parts that ride on each other (the V8's cam turns but nothing follows it).
 
 ## Layout
 

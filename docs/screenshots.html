@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Paramod screenshots</title>
-<meta name="claude:search" content="A gallery of key screenshots from Paramod, a parametric CAD desktop app written in Rust with gpui and wgpu. It shows the app window, shaded renders of the six example models, and generated mechanical and architectural drawing sheets. Click any picture to see it larger. Laid out like a drawing sheet with a title block header.">
+<meta name="claude:search" content="A gallery of key screenshots from Paramod, a parametric CAD desktop app written in Rust with gpui and wgpu. It shows the app window, the V8 with its motion tab and section view, shaded renders of the six example models, and generated mechanical and architectural drawing sheets. Click any picture to see it larger. Laid out like a drawing sheet with a title block header.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Sans+Condensed:wght@500;600&display=swap" rel="stylesheet">
 <style>
@@ -196,7 +196,7 @@ dialog button:focus-visible { outline: 3px solid #7fb2f0; outline-offset: 2px; }
       </div>
       <div><span class="field">Project</span><span class="value">paramod</span></div>
       <div><span class="field">Date</span><span class="value">2026-12-12</span></div>
-      <div><span class="field">Figures</span><span class="value">20</span></div>
+      <div><span class="field">Figures</span><span class="value">25</span></div>
     </div>
     <p class="lede">Key pictures from the first full build of Paramod, a parametric CAD app written in Rust on gpui and wgpu. Models are written in the Pmod language, built as exact B-rep where possible, and exported as STEP, renders and drawing sheets. Click any picture to see it larger.</p>
   </header>
@@ -291,6 +291,43 @@ dialog button:focus-visible { outline: 3px solid #7fb2f0; outline-offset: 2px; }
           <span>Drawings without their own <code>sheet</code> line use Letter, or the size picked here, which is remembered in <code>~/.config/paramod/settings.toml</code>.</span>
           <code>screenshots/app-sheet-size.png</code>
         </figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section aria-labelledby="h-motion">
+    <h2 id="h-motion">Motion and sections</h2>
+    <p class="note">The V8 benchmark, <code style="font-family:var(--mono);font-size:13px">examples/v8.pmod</code>: 71 parts, 17 free joints (the crank plus 16 valve sliders), three studies. The two window captures come from the self-test run with the V8 opened in the real app, playing the kinematic study <code style="font-family:var(--mono);font-size:13px">show</code>. The test harness opens its model as <code style="font-family:var(--mono);font-size:13px">slider_crank.pmod</code>, so the title bar says that; the model on screen is the V8, which is also why Problems shows one warning (under load the block's exact B-rep build timed out and the SDF mesher took over).</p>
+    <div class="grid two">
+      <figure>
+        <button type="button" data-zoom="screenshots/app-v8-motion.png" aria-label="Enlarge: the V8 playing in the Motion tab"><img src="screenshots/app-v8-motion.png" width="1440" height="932" alt="Paramod window showing the V8 engine in the 3D view with red valve covers, and the Motion tab open on study engine / show at frame 56 of 145 with the main crank joint at 275 degrees and mobility 17."></button>
+        <figcaption>
+          <strong>Motion tab, V8 playing</strong>
+          <span>Study selector, Pause, Loop, speed, scrub bar, every joint's live value and a plot per joint. Frame 56 of 145, crank at 275&deg;. The outside of the engine hides the pistons; the cut shows them.</span>
+          <code>screenshots/app-v8-motion.png</code>
+        </figcaption>
+      </figure>
+      <figure>
+        <button type="button" data-zoom="screenshots/app-v8-section.png" aria-label="Enlarge: the V8 with a hatched section in the viewport"><img src="screenshots/app-v8-section.png" width="1440" height="932" alt="Paramod window with the V8 cut open by a section plane at y = 0: capped, hatched faces on the block, heads and manifold, the Section controls (Y axis, Flip, Caps, Hatch) under the viewport, and the Motion tab below."></button>
+        <figcaption>
+          <strong>Section overlay with caps and hatch</strong>
+          <span>Section on, axis Y at 0, Flip, Caps and Hatch on, while the mechanism sits at frame 28. The cut is live and stays on during playback. The overlay's default planes sit at the middle of the model, so this is not the cleanest cut of the V8.</span>
+          <code>screenshots/app-v8-section.png</code>
+        </figcaption>
+      </figure>
+    </div>
+    <div class="grid three">
+      <figure>
+        <button type="button" data-zoom="screenshots/v8-iso.png" aria-label="Enlarge: V8 rear quarter render"><img src="screenshots/v8-iso.png" width="900" height="720" alt="Render of the V8 from the rear quarter: red valve covers, a grey intake manifold with a throttle body, brown exhaust manifolds and a black crank pulley."></button>
+        <figcaption><strong>V8, rear quarter</strong><span>Exact B-rep, with the exterior parts.</span><code>screenshots/v8-iso.png</code></figcaption>
+      </figure>
+      <figure>
+        <button type="button" data-zoom="screenshots/v8-section.png" aria-label="Enlarge: V8 section through cylinder 1"><img src="screenshots/v8-section.png" width="800" height="640" alt="Section through cylinder 1 of the V8 seen from the rear: the piston at top dead centre in the left bank, the connecting rod, crank throw with counterweights, the camshaft and the oil pan."></button>
+        <figcaption><strong>Section at x = -11.5</strong><span>Through cylinder 1 at top dead centre, seen from the rear; cylinder 2 is cut off-centre.</span><code>screenshots/v8-section.png</code></figcaption>
+      </figure>
+      <figure>
+        <button type="button" data-zoom="screenshots/v8-section.gif" aria-label="Enlarge: animated V8 section"><img src="screenshots/v8-section.gif" width="360" height="320" alt="Animation of the V8 section through cylinder 1: the pistons slide in the bores and the crank and cam turn through one four-stroke cycle."></button>
+        <figcaption><strong>Animated section</strong><span>48 frames of <code>show</code>, one 720&deg; cycle: <code>pm motion examples/v8.pmod --study show --frames 48 --gif --view right --section x=-11.5 --size 360x320</code>.</span><code>screenshots/v8-section.gif</code></figcaption>
       </figure>
     </div>
   </section>
