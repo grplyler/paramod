@@ -338,12 +338,11 @@ keeps the last good meshes while the source has errors so the viewport never goe
   4000 triangles (convex decomposition of big meshes is too slow); every V8 moving part is larger,
   so `spinup` is joints, loads and inertia only. Interference was checked on the kinematic frames
   by vertex tests (0 inside) and clearance arithmetic, not by a mesh-to-mesh collision test.
-- **The V8 block sits near the exact B-rep time budget.** It takes about 15 to 20 s of a 20 s
-  default cap, depending on machine load. On a loaded machine (load average about 19) one `pm build`
-  and one app start hit the cap, warned, and fell back to the SDF mesher (faceted, about 764000
-  triangles, STEP not exact) while `pm bench` on the same machine, seconds apart, stayed exact;
-  `PARAMOD_BREP_TIMEOUT=60` (seconds) avoids it. `bank_angle` 60 and 120 build but the block falls
-  back to SDF.
+- **The V8 block is the slow part of the build.** It takes about 11 to 15 s as exact B-rep on a
+  loaded machine. Exact builds are capped at 60 s per part (`PARAMOD_BREP_TIMEOUT`, in seconds);
+  past the cap a part warns and falls back to the SDF mesher (faceted, STEP not exact). The
+  underlying boolean kernel is not fully repeatable, so the order of cuts in the model was chosen
+  by measurement. `bank_angle` 60 and 120 build but the block falls back to SDF.
 - **Section planes are axis aligned**, so a cut along a 45 degree bank is not possible; "through one
   cylinder" means a cut across the crank. Section renders from `pm build --png --section` use the
   iso view only; `pm motion --view right --section ...` gives a straight-on cut.

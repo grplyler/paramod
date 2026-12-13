@@ -197,13 +197,22 @@ gate: cargo run -q --release -p pm-cli -- bench examples/v8.pmod
 - [x] Update docs/v8.md (numbers from commands you ran), docs/lang.md and docs/motion.md
 - [x] check: cargo test -p pm-lang -p pm-motion -p pm-sim -p pm-engine
 
-### T42 motion-debt · p:6 · m:sonnet · reads: motion · owns: crates/pm-core/src/motion.rs (this change only, granted by the lead), crates/pm-lang/**, crates/pm-motion/**, crates/pm-sim/**, crates/pm-engine/**, examples/v8.pmod, docs/v8.md, docs/motion.md, docs/lang.md · deps: T41 · status: todo
-- [ ] Replace the brake hack (a `StateLoad` with `period = 0`, read by `pm_motion::damper`) with a real contract field: `pm_core::Damper { joint, coefficient }` and `MotionStudy::dampers` (serde default); language `brake`, pm-sim, `driver_efforts` and the engine use it; no `period = 0` convention left anywhere
-- [ ] The V8 block must build as exact B-rep reliably: find where its ~15 s goes and cut it (fewer or cheaper boolean steps, split the block into exact sub-parts if needed), and make the B-rep time budget a setting (`PARAMOD_BREP_TIMEOUT` seconds, default raised if the cut is not enough); five consecutive release `pm bench examples/v8.pmod` runs with no fallback warning
-- [ ] State the valve limit plainly in docs/v8.md (valves held shut in `spinup`) and correct its numbers from commands you ran
-- [ ] check: cargo test -p pm-lang -p pm-motion -p pm-sim -p pm-engine
+### T42 motion-debt · p:6 · m:sonnet · reads: motion · owns: crates/pm-core/src/motion.rs (this change only, granted by the lead), crates/pm-lang/**, crates/pm-motion/**, crates/pm-sim/**, crates/pm-engine/**, examples/v8.pmod, docs/v8.md, docs/motion.md, docs/lang.md · deps: T41 · status: done
+- [x] Replace the brake hack (a `StateLoad` with `period = 0`, read by `pm_motion::damper`) with a real contract field: `pm_core::Damper { joint, coefficient }` and `MotionStudy::dampers` (serde default); language `brake`, pm-sim, `driver_efforts` and the engine use it; no `period = 0` convention left anywhere
+- [x] The V8 block must build as exact B-rep reliably: find where its ~15 s goes and cut it (fewer or cheaper boolean steps, split the block into exact sub-parts if needed), and make the B-rep time budget a setting (`PARAMOD_BREP_TIMEOUT` seconds, default raised if the cut is not enough); five consecutive release `pm bench examples/v8.pmod` runs with no fallback warning
+- [x] State the valve limit plainly in docs/v8.md (valves held shut in `spinup`) and correct its numbers from commands you ran
+- [x] check: cargo test -p pm-lang -p pm-motion -p pm-sim -p pm-engine
 
-### T40 qa-3 · p:5 · m:sonnet · owns: README.md, docs/screenshots.html, docs/screenshots/** · deps: T38 T39 T41 · status: todo
-- [ ] Open the V8 in the app; confirm it plays, the section shows pistons moving in the bores, and params rebuild it; record what worked and what did not
-- [ ] README and screenshot gallery: motion, simulation, section view and the V8 (window-only captures, a short GIF from `pm motion --gif` if it reads well)
+### T40 qa-3 · p:5 · m:sonnet · owns: README.md, docs/screenshots.html, docs/screenshots/** · deps: T38 T39 T41 · status: done
+- [x] Open the V8 in the app; confirm it plays, the section shows pistons moving in the bores, and params rebuild it; record what worked and what did not
+- [x] README and screenshot gallery: motion, simulation, section view and the V8 (window-only captures, a short GIF from `pm motion --gif` if it reads well)
 - [ ] check: for f in $(grep -o 'docs/[A-Za-z0-9_./-]*\.\(png\|gif\)' README.md | sort -u); do test -f "$f" || { echo "missing $f"; exit 1; }; done
+
+### T43 blender-nav · p:7 · m:sonnet · reads: sketch-ui · owns: crates/pm-app/** · shares: crates/pm-render/src/lib.rs (camera maths only), README.md (one short section, after T40 is done) · deps: T38 · status: doing:T43
+- [ ] 3D viewport navigation as in Blender (Z up, turntable orbit about a pivot): middle-drag orbits, Shift+middle-drag pans, Ctrl+middle-drag and the wheel zoom (toward the cursor); trackpad: two-finger scroll orbits, Shift+scroll pans, Ctrl+scroll and pinch zoom; Alt+left-drag orbits (three-button emulation); left click still selects
+- [ ] Numpad and keys: 1/3/7 front/right/top, Ctrl+1/3/7 back/left/bottom, 9 opposite side, 5 perspective/orthographic, 2/4/6/8 orbit in 15 degree steps, Ctrl+2/4/6/8 pan, +/- zoom, `.` frame the selection, Home frame everything; the same views on the main number row when the viewport has focus and no text field does; preset views switch to orthographic and orbiting away returns to perspective, as Blender does
+- [ ] Navigation gizmo in the top-right of the viewport: X/Y/Z axis balls that follow the camera, click a ball to snap to that view (click again for the opposite), drag the gizmo to orbit; orbit pivots about the selection when there is one, else the model centre; smooth short transitions between views
+- [ ] Sketch canvas to match: middle-drag pans, wheel zooms toward the cursor, Home fits
+- [ ] Extend `--selftest` with real input for each gesture and key (camera state asserted, plus window-only screenshots of the gizmo and an orthographic preset); document the bindings in docs/navigation.md and a short README section
+- [ ] check: cargo build -p pm-app && cargo test -p pm-app
+
