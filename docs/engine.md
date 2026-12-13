@@ -52,7 +52,8 @@ body (None = ground) and `part_transforms(frame)` gives one `Mat4` per mesh, rea
   properties (`mass_props`) come from mesh volume (signed-tetra integrals), the part's density
   (`Scene::densities`) and the scene unit; a body with no closed volume gets a token 1 g mass and a
   note in `MotionResult::notes`. For dynamic studies only parts under 4000 triangles collide, and
-  the physics step is at most 1/16000 s (`substeps = ceil(16000 / fps)`, 8..64): impulse joints
+  the engine runs `substeps = ceil(16000 / fps)` clamped to 8..64 per frame (a 1/16000 s step from 250
+  to 2000 fps; 64 substeps, a coarser step, below 250 fps, e.g. 1/1536 s at 24 fps): impulse joints
   under kN gas loads open up roughly as 1/substeps^2 (one cylinder at 500 fps: 1.9 mm gap at 8
   substeps, 0.12 mm at 32).
 - `pose(mechanism, &[(joint, value)])` / `pose_from(.., guess)`: hand-posed mechanism (radians for

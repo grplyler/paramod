@@ -241,7 +241,7 @@ fn selfrun(e: &Engine) {
         let sl = d.study.state_loads.iter().find(|l| l.joint == bj).unwrap();
         let comp_only = sl.table.iter().cloned().fold(0.0, f64::min) * 0.5;
         let k = (0..n).find(|&k| sl.at(th[k]) < comp_only).expect("cylinder never fires");
-        // At the start of combustion, the piston is within 2 % of the stroke from its highest point.
+        // At the start of combustion, the piston is within 15 % of the stroke from its highest point.
         let v: Vec<f64> = d.frames.iter().map(|f| f.joint_values[bj]).collect();
         let (top, bottom) = v.iter().fold((f64::MIN, f64::MAX), |(a, b), x| (a.max(*x), b.min(*x)));
         assert!(top - v[k] < 0.15 * (top - bottom), "cylinder {c} fires {:.1} below its top", top - v[k]);
