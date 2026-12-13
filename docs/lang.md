@@ -236,9 +236,9 @@ motion "run" {
   each frame's joint values. `t` is not bound in it. A joint may have one time `load`, one
   `load .. by` and one `brake` at once; they add.
 - `brake "joint" = c` (c >= 0, evaluated once) is a load of `-c` times the joint's rate: N·m per
-  rad/s on a revolute, N per model unit per second on a slider. It is carried as a state load on its
-  own joint with period 0 and table `[c]` (`pm_motion::damper` reads it back; `StateLoad::at` gives
-  0 for it). In a kinematic study it adds `c` times the driven rate to the driver effort.
+  rad/s on a revolute, N per model unit per second on a slider. It lands in
+  `MotionStudy::dampers` (`Damper { joint, coefficient }`, serde default, so older studies load).
+  In a kinematic study it adds `c` times the driven rate to the driver effort.
 - Mass: `density(solid, kg_per_m3)` on a solid or component; otherwise the material default (metal
   7850, plastic 1200, wood 600, glass 2500, matte 1000). `Scene::densities` has one entry per part,
   in part order, always filled.

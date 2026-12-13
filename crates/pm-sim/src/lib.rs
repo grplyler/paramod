@@ -11,8 +11,7 @@
 //! or torques along the joint axis, applied to body `b` with the reaction on `a`. Time loads are
 //! sampled at the substep's time; state loads (`MotionStudy::state_loads`) are looked up from the
 //! measured value of their `by` joint every substep, so a crank under gas loads fires at its own
-//! angle; dampers (`pm_motion`'s convention: a state load on its own joint with period 0 and the
-//! coefficient as its one table entry) apply `-c * rate` from the joint's measured rate.
+//! angle; dampers (`MotionStudy::dampers`) apply `-coefficient * rate` from the joint's measured rate.
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use pm_core::glam::{DAffine3, DMat3, DQuat, DVec3};
@@ -132,6 +131,11 @@ fn validate(mech: &Mechanism, study: &MotionStudy, masses: &[MassProps], collide
         }
         if !sl.period.is_finite() || sl.period < 0.0 || sl.table.iter().any(|v| !v.is_finite()) {
             return bad("state load period or table is not finite");
+        }
+    }
+    for d in &study.dampers {
+        if !mech.joints.get(d.joint).is_some_and(|j| has_value(j.kind)) || !d.coefficient.is_finite() || d.coefficient < 0.0 {
+            return bad(format!("damper on joint {} which does not exist, has no value, or has a negative or non-finite coefficient", d.joint));
         }
     }
     for c in &mech.couplings {
@@ -380,6 +384,7 @@ fn run(mech: &Mechanism, study: &MotionStudy, masses: &[MassProps], colliders: &
     let mut has_load = vec![false; jts.len()];
     study.loads.iter().for_each(|l| has_load[l.joint] = true);
     study.state_loads.iter().for_each(|l| has_load[l.joint] = true);
+    study.dampers.iter().for_each(|d| has_load[d.joint] = true);
     for k in 1..nframes {
         for _ in 0..nsub {
             // Targets: prescribed joint values and their rates, then coupled joints.
@@ -407,10 +412,10 @@ fn run(mech: &Mechanism, study: &MotionStudy, masses: &[MassProps], colliders: &
                 fj[l.joint] += sample(&l.samples, t, fps).0;
             }
             for sl in &study.state_loads {
-                fj[sl.joint] += match damper(sl) {
-                    Some(c) => -c * last_vel[sl.by],
-                    None => sl.at(jts[sl.by].value),
-                };
+                fj[sl.joint] += sl.at(jts[sl.by].value);
+            }
+            for d in &study.dampers {
+                fj[d.joint] -= d.coefficient * last_vel[d.joint];
             }
             for (ji, jt) in jts.iter().enumerate() {
                 if has_load[ji] {
@@ -472,11 +477,6 @@ fn run(mech: &Mechanism, study: &MotionStudy, masses: &[MassProps], colliders: &
         frames.push(frame);
     }
     Ok(frames)
-}
-
-/// A damper encoded as a state load: on its own joint, period 0, the coefficient as the one entry.
-fn damper(sl: &pm_core::StateLoad) -> Option<f64> {
-    (sl.period == 0.0 && sl.by == sl.joint && sl.table.len() == 1).then(|| sl.table[0])
 }
 
 fn d_axis(q: DQuat, axis: DVec3) -> DVec3 {

@@ -160,12 +160,14 @@ pub(crate) fn efforts(m: &Model, study: &MotionStudy, frames: &[MotionFrame], ma
             if sl.joint >= m.joints.len() || sl.by >= frame.joint_values.len() {
                 continue;
             }
-            if let Some(c) = crate::damper(sl) {
-                let s: Vec<f64> = frames.iter().map(|f| f.joint_values.get(sl.by).copied().unwrap_or(0.0)).collect();
-                jl.push((sl.joint, -c * rates(&s, i, dt).0));
-            } else {
-                jl.push((sl.joint, sl.at(frame.joint_values[sl.by])));
+            jl.push((sl.joint, sl.at(frame.joint_values[sl.by])));
+        }
+        for d in &study.dampers {
+            if d.joint >= m.joints.len() {
+                continue;
             }
+            let s: Vec<f64> = frames.iter().map(|f| f.joint_values.get(d.joint).copied().unwrap_or(0.0)).collect();
+            jl.push((d.joint, -d.coefficient * rates(&s, i, dt).0));
         }
         for (lj, f) in jl {
             let jf = &m.joints[lj];

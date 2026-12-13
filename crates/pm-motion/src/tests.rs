@@ -12,7 +12,7 @@ fn joint(name: &str, kind: JointKind, a: usize, b: usize, origin: DVec3, axis: D
 }
 
 fn study(drivers: Vec<Driver>, fps: f64, duration: f64) -> MotionStudy {
-    MotionStudy { name: "s".into(), kind: StudyKind::Kinematic, duration, fps, drivers, loads: vec![], state_loads: vec![], gravity: DVec3::ZERO }
+    MotionStudy { name: "s".into(), kind: StudyKind::Kinematic, duration, fps, drivers, loads: vec![], state_loads: vec![], dampers: vec![], gravity: DVec3::ZERO }
 }
 
 fn constant_speed(joint: usize, omega: f64, fps: f64, duration: f64) -> Driver {
@@ -277,8 +277,7 @@ fn state_loads_match_time_loads_and_brake_opposes_speed() {
     // A brake of 0.5 N·m per rad/s at 2 pi rad/s: the driver supplies +pi N·m.
     let mut s3 = s.clone();
     s3.loads.clear();
-    s3.state_loads.push(pm_core::StateLoad { joint: 0, by: 0, period: 0.0, table: vec![0.5] });
-    assert_eq!(crate::damper(&s3.state_loads[0]), Some(0.5));
+    s3.dampers.push(pm_core::Damper { joint: 0, coefficient: 0.5 });
     let eff = driver_efforts(&m, &s3, &frames, &masses, 0.001);
     assert!((eff[0][100] - PI).abs() < 1e-6, "{}", eff[0][100]);
 }

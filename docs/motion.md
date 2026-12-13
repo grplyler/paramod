@@ -55,7 +55,7 @@ motion "run" {
   loads a free crank fires out of phase (T39 measured the V8 running backwards first). pm-motion's
   `driver_efforts` applies them from each frame's joint values (angles are unwrapped, so a 720
   degree table works over many turns). `brake "joint" = c` is a speed-proportional load
-  (`-c * rate`), carried as a state load with period 0 (see docs/lang.md); without something that
+  (`-c * rate`), carried in `MotionStudy::dampers` (`Damper { joint, coefficient }`, see docs/lang.md); without something that
   grows with speed, an engine under a speed-independent gas model never settles.
 - Self-running examples: `crates/pm-engine/tests/one_cylinder.pmod` (study `selfrun`: a 0.1 s
   starter torque, then gas loads by crank angle against a brake; settles near 900 rpm) and the V8's

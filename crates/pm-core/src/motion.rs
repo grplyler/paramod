@@ -104,6 +104,15 @@ impl StateLoad {
     }
 }
 
+/// A speed-proportional load on a joint: `-coefficient * rate` along the joint (CONTRACT T42), with
+/// the reaction on the other body. `coefficient` is N·m·s/rad for a revolute, N·s per model unit
+/// for a slider; it is never negative. Used for brakes and viscous friction.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Damper {
+    pub joint: usize,
+    pub coefficient: f64,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StudyKind {
     /// Positions from the drivers alone (exact, no inertia).
@@ -124,6 +133,9 @@ pub struct MotionStudy {
     /// Loads that follow a joint's value rather than time.
     #[serde(default)]
     pub state_loads: Vec<StateLoad>,
+    /// Speed-proportional loads (brakes) on joints.
+    #[serde(default)]
+    pub dampers: Vec<Damper>,
     /// m/s^2 in world axes; zero = off.
     pub gravity: DVec3,
 }

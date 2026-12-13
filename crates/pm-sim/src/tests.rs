@@ -236,10 +236,11 @@ fn state_load_and_brake_settle() {
     let masses = [MassProps { mass: 1.0, com: DVec3::ZERO, inertia: DMat3::IDENTITY }, MassProps { mass: 1.0, com: DVec3::ZERO, inertia }];
     let tau = std::f64::consts::TAU;
     let push = StateLoad { joint: 0, by: 0, period: tau, table: (0..360).map(|k| if k < 180 { 2.0 } else { 0.0 }).collect() };
-    let brake = StateLoad { joint: 0, by: 0, period: 0.0, table: vec![0.04] };
+    let brake = pm_core::Damper { joint: 0, coefficient: 0.04 };
     let mut st = study(4.0, 200.0);
     st.gravity = DVec3::ZERO;
-    st.state_loads = vec![push, brake];
+    st.state_loads = vec![push];
+    st.dampers = vec![brake];
     let opts = SimOptions { unit_m: 1.0, contacts: false, ..Default::default() };
     let f = simulate(&mech, &st, &masses, &[vec![], vec![]], &opts).unwrap();
     let v: Vec<f64> = f.iter().map(|f| f.joint_values[0]).collect();

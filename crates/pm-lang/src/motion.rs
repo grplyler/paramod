@@ -5,7 +5,7 @@ use crate::eval::Ev;
 use crate::value::*;
 use glam::DVec3;
 use pm_core::{
-    Body, Coupling, Diagnostic, Driver, Joint, JointKind, Load, StateLoad, Material, Mechanism, MotionStudy, Part, Scene, Span,
+    Body, Coupling, Damper, Diagnostic, Driver, Joint, JointKind, Load, StateLoad, Material, Mechanism, MotionStudy, Part, Scene, Span,
     StudyKind,
 };
 use std::collections::{BTreeSet, HashMap};
@@ -595,6 +595,7 @@ impl Ev {
             drivers: Vec::new(),
             loads: Vec::new(),
             state_loads: Vec::new(),
+            dampers: Vec::new(),
             gravity: gravity.unwrap_or(if kind == StudyKind::Dynamic { DVec3::new(0.0, 0.0, -9.81) } else { DVec3::ZERO }),
         };
         let frames = study.frames();
@@ -656,8 +657,7 @@ impl Ev {
                         self.diags.push(Diagnostic::error("the `brake` coefficient must be a number >= 0 (N·m per rad/s, or N per unit/s)", ve.span));
                         continue;
                     }
-                    // pm_motion::damper convention: a state load on its own joint, period 0.
-                    study.state_loads.push(StateLoad { joint: ji, by: ji, period: 0.0, table: vec![c] });
+                    study.dampers.push(Damper { joint: ji, coefficient: c });
                 }
             }
         }

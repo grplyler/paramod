@@ -281,7 +281,7 @@ fn state_loads_brake_and_starter() {
     let st = &s.motions[0].1;
     assert_eq!(st.loads.len(), 1);
     assert_eq!(st.loads[0].joint, 0);
-    assert_eq!(st.state_loads.len(), 3);
+    assert_eq!(st.state_loads.len(), 2);
     let gas = &st.state_loads[0];
     assert_eq!((gas.joint, gas.by), (3, 0));
     assert!((gas.period - 4.0 * std::f64::consts::PI).abs() < 1e-12, "720 degrees in radians");
@@ -290,9 +290,9 @@ fn state_loads_brake_and_starter() {
     assert_eq!(gas.at(100f64.to_radians()), 0.0);
     // periodic: one cycle later it fires again
     assert_eq!(gas.at(730f64.to_radians()), -1000.0);
-    let brake = &st.state_loads[1];
-    assert_eq!((brake.joint, brake.by, brake.period, brake.table.clone()), (0, 0, 0.0, vec![0.25]));
-    let lin = &st.state_loads[2];
+    assert_eq!(st.dampers.len(), 1);
+    assert_eq!((st.dampers[0].joint, st.dampers[0].coefficient), (0, 0.25));
+    let lin = &st.state_loads[1];
     assert_eq!((lin.joint, lin.by, lin.period), (1, 3, 40.0));
     assert!((lin.at(10.0) - 10.0).abs() < 1e-9);
 }
