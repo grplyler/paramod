@@ -2,6 +2,8 @@
 
 **Tiny parametric CAD where the model is a short text file, so you and an AI agent can both edit it.**
 
+**[Download for Mac](https://github.com/grplyler/paramod/releases/latest)** (Apple Silicon)
+
 ![paramod showing a flanged bearing housing with sliders, code editor and chat](docs/screenshots/app-housing.png)
 
 You or an AI writes a model in **Pmod**, a small functional language. Every number worth tweaking is a `param`
@@ -111,7 +113,9 @@ drawing "bracket" { view front; view top; view iso }
 
 ## Try it
 
-You need macOS, Xcode command line tools and [rustup](https://rustup.rs). The first build takes a few minutes.
+[Download the Mac app](https://github.com/grplyler/paramod/releases/latest) (Apple Silicon). It isn't notarized, so the first time you open it, macOS will block it. Allow it in **System Settings > Privacy & Security > Open Anyway**.
+
+To build it yourself, you need macOS, Xcode command line tools and [rustup](https://rustup.rs). The first build takes a few minutes.
 
 ```sh
 RELEASE=1 ./run.sh examples/housing.pmod
