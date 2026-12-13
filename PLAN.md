@@ -57,7 +57,7 @@ gate: cargo test --workspace --exclude pm-app
 - [ ] `write_sketch`: print a doc back in place (stable formatting, guesses written to 3 decimals, expressions kept verbatim) or append a new `let`; round trip `sketches` → `write_sketch` → `sketches` is identical
 - [ ] `solve_doc` (in-memory solve from guesses + values, well under 5 ms for 50 entities), `add_param`, `rename_param`, `remove_param`
 - [ ] Fold the sketch parts of "v1 additions" into the main sections of docs/lang.md
-- [ ] check: cargo test -p pm-lang
+- [x] check: cargo test -p pm-lang
 
 ### T22 lang-assembly · p:8 · m:sonnet · reads: lang · owns: crates/pm-lang/** · deps: T21 · status: done
 - [x] `comp`, `asm`, top-level `assembly`, transforms and patterns on components (instances, shared definition), instance naming, `Part::path`/`def`
@@ -85,17 +85,17 @@ gate: cargo build --workspace && cargo test -p pm-app
 - [x] Unit tests for hit testing, snapping and each tool's doc edits (pure functions, no window)
 - [x] check: cargo test -p pm-app sketch
 
-### T25 sketch-constraints · p:7 · m:sonnet · reads: sketch-ui · owns: crates/pm-app/src/sketch/** · deps: T24 · status: doing:T25
+### T25 sketch-constraints · p:7 · m:sonnet · reads: sketch-ui · owns: crates/pm-app/src/sketch/** · deps: T24 · status: done
 - [ ] Constraint tools (Coincident, Horizontal, Vertical, Parallel, Perpendicular, Tangent, Equal, Midpoint, Fix) enabled by selection; constraint glyphs, selectable and deletable
 - [ ] Dimension tool: length, distance, radius, angle; dimension graphics with witness lines and text placed clear of geometry; inline expression field with param-name completion; double-click to edit; bad expressions rejected with the engine's message
 - [ ] Unit tests: each constraint/dimension edit on a doc; selection-to-constraint applicability
 - [ ] check: cargo test -p pm-app sketch
 
-### T26 workspace-tools · p:7 · m:sonnet · reads: sketch-ui, engine · owns: crates/pm-app/** except crates/pm-app/src/sketch/** · deps: T23 · status: doing:T26
-- [ ] Sketch mode in the workspace: Sketches list in the side panel, Create menu (New sketch with plane + offset, Extrude, Revolve dialogs that append code per docs/sketch-ui.md), swap viewport for `SketchEditor`, route `Changed` → `Engine::update_sketch` → `set_doc`, `Finished` → back to 3D
-- [ ] Parameters manager: add, rename, delete, with the engine's refusal messages shown inline
-- [ ] Parts tree from `Engine::tree()`: expand/collapse, eye toggle, alt-click isolate (filter meshes before `Viewport::set_meshes`), selection synced both ways
-- [ ] check: cargo check -p pm-app
+### T26 workspace-tools · p:7 · m:sonnet · reads: sketch-ui, engine · owns: crates/pm-app/** except crates/pm-app/src/sketch/** · deps: T23 · status: done
+- [x] Sketch mode in the workspace: Sketches list in the side panel, Create menu (New sketch with plane + offset, Extrude, Revolve dialogs that append code per docs/sketch-ui.md), swap viewport for `SketchEditor`, route `Changed` → `Engine::update_sketch` → `set_doc`, `Finished` → back to 3D
+- [x] Parameters manager: add, rename, delete, with the engine's refusal messages shown inline
+- [x] Parts tree from `Engine::tree()`: expand/collapse, eye toggle, alt-click isolate (filter meshes before `Viewport::set_meshes`), selection synced both ways
+- [x] check: cargo check -p pm-app
 
 ### T27 bom · p:5 · m:sonnet · owns: crates/pm-sheet/** · deps: — · status: done
 - [x] Parts-list table from `SheetMeta::bom` above the title block (item, name, qty, material, size), registered as a keep-out for view layout; item balloons on the iso view when it fits; nothing drawn for 0-1 rows
@@ -119,46 +119,49 @@ gate: cargo build --workspace && cargo test -p pm-app
 ## Phase 6 Finish
 gate: cargo build --workspace && cargo test --workspace --exclude pm-app && for f in examples/*.pmod; do cargo run -q -p pm-cli -- check "$f" || exit 1; done
 
-### T28 examples-2 · p:5 · m:sonnet · reads: lang · owns: examples/**, README.md · deps: T22 T23 T27 T31 · status: doing:T28
-- [ ] `examples/table.pmod` (assembly: top, 4 legs, bolts from `examples/parts/bolt.pmod` via import, params for size and bolt count), `examples/caster.pmod` (nested sub-assembly placed 4 times), `examples/sketch_plate.pmod` (two constrained sketches on different planes driven by shared params)
+### T28 examples-2 · p:5 · m:sonnet · reads: lang · owns: examples/**, README.md · deps: T22 T23 T27 T31 · status: blocked:pm build (png/pdf/step) was denied by the permission classifier; pictures unreviewed
+- [x] `examples/table.pmod` (assembly: top, 4 legs, bolts from `examples/parts/bolt.pmod` via import, params for size and bolt count), `examples/caster.pmod` (nested sub-assembly placed 4 times), `examples/sketch_plate.pmod` (two constrained sketches on different planes driven by shared params)
 - [ ] Build each (png, pdf, step), look at every picture and sheet (parts list present on assemblies); fix or log `NEED` for what is wrong
-- [ ] README (written by T31; keep its structure and tone): add the new examples to the gallery and update the assemblies/imports sections to match what shipped
-- [ ] check: for f in examples/*.pmod; do cargo run -q -p pm-cli -- check "$f" || exit 1; done
+- [x] README (written by T31; keep its structure and tone): add the new examples to the gallery and update the assemblies/imports sections to match what shipped
+- [x] check: for f in examples/*.pmod; do cargo run -q -p pm-cli -- check "$f" || exit 1; done
 
-### T29 app-qa-2 · p:8 · m:sonnet · reads: sketch-ui · owns: crates/pm-app/**, docs/screenshots.html, docs/screenshots/** · deps: T25 T26 T28 T30 · status: todo
+### T29 app-qa-2 · p:8 · m:sonnet · reads: sketch-ui · owns: crates/pm-app/**, docs/screenshots.html, docs/screenshots/** · deps: T25 T26 T30 · status: doing:T29
 - [ ] Extend `--selftest` to drive for real: new sketch, draw a rectangle and a circle, constrain and dimension them with a param expression until fully constrained, finish, extrude as a new part, change the param and see the part follow; parameters add/rename/delete; assembly tree expand, hide, isolate, select
 - [ ] Fix what it finds; say plainly which steps were seen working and which were not
 - [ ] Drawings tab: sheet-size selector (Letter default, A4, A3, A2, A1, Tabloid, ArchC, ArchD) bound to `Engine::set_default_sheet`, remembered in ~/.config/paramod/settings.toml
 - [ ] Add sketch-mode and assembly screenshots (window only) to docs/screenshots.html and docs/screenshots/
+- [ ] From T26's report: re-run the full selftest and fix what fails, including `export svg` writing 0 bytes; drive the live sketch loop (edit in the canvas → source updates → model rebuilds) and confirm Extrude with Join changes the mesh, not only the source; fix `sketch_drag_moves_free_geometry_and_respects_constraints` if it still fails
+- [ ] From T25's report: call `SketchEditor::set_param_values` after every rebuild (workspace/tools.rs calls `set_params`, so typed expressions evaluate with every param as 1); drive the Dimension tool and a double-click dimension edit with real mouse input
 - [ ] check: cargo build -p pm-app && cargo test -p pm-app
 
 ## Phase 7 Motion kernel
 gate: cargo test --workspace --exclude pm-app
 
-### T33 lang-motion · p:6 · m:sonnet · reads: lang, motion · owns: crates/pm-lang/**, docs/lang.md · deps: T28 · status: todo
-- [ ] `mechanism "name" = [...]` with `ground`, `fixed`, `revolute`, `slider`, `cylindrical`, `ball`, `gear`; body names resolve to instances or assembly paths; errors as diagnostics
-- [ ] `motion "name" { }` with `duration`, `fps`, `drive`, `load`, `kind`, `gravity`; expressions in `t` sampled per frame; `density(solid, d)` and material defaults into `Scene::densities`
-- [ ] Tests: slider-crank and a for-comprehension of 8 cylinders produce the right bodies, joints and samples; param change moves joint origins
-- [ ] Document it in docs/lang.md
-- [ ] check: cargo test -p pm-lang
+### T33 lang-motion · p:6 · m:sonnet · reads: lang, motion · owns: crates/pm-lang/**, docs/lang.md · deps: T22 · status: done
+- [x] `mechanism "name" = [...]` with `ground`, `fixed`, `revolute`, `slider`, `cylindrical`, `ball`, `gear`; body names resolve to instances or assembly paths; errors as diagnostics
+- [x] `motion "name" { }` with `duration`, `fps`, `drive`, `load`, `kind`, `gravity`; expressions in `t` sampled per frame; `density(solid, d)` and material defaults into `Scene::densities`
+- [x] Tests: slider-crank and a for-comprehension of 8 cylinders produce the right bodies, joints and samples; param change moves joint origins
+- [x] Fix: a drawing named after a sub-assembly placed several times (`"caster"` for instances `caster 1..4`) still gets the "matches no part" warning; match the base name as the engine now does
+- [x] Document it in docs/lang.md
+- [x] check: cargo test -p pm-lang
 
-### T34 motion-solver · p:6 · m:opus · reads: motion · owns: crates/pm-motion/** · deps: — · status: todo
-- [ ] Constraint equations and analytic Jacobians for every joint kind and coupling on rigid-body poses (stable rotation parametrisation); Newton/LM with the previous frame as the start so branches do not flip
-- [ ] `mobility`, `solve`, `run` (clear `Unreachable` / `Overconstrained` errors), `driver_efforts` by virtual power with inertia, gravity and loads
-- [ ] Tests: slider-crank piston position against the closed-form formula to 1e-9 over a full turn; four-bar; 8-cylinder crank at 60 fps for 2 s solves in well under 100 ms total in release and closes every loop to 1e-9; coupled camshaft turns at half speed; effort of a pendulum driver matches the textbook value
-- [ ] check: cargo test -p pm-motion
+### T34 motion-solver · p:6 · m:opus · reads: motion · owns: crates/pm-motion/** · deps: — · status: done
+- [x] Constraint equations and analytic Jacobians for every joint kind and coupling on rigid-body poses (stable rotation parametrisation); Newton/LM with the previous frame as the start so branches do not flip
+- [x] `mobility`, `solve`, `run` (clear `Unreachable` / `Overconstrained` errors), `driver_efforts` by virtual power with inertia, gravity and loads
+- [x] Tests: slider-crank piston position against the closed-form formula to 1e-9 over a full turn; four-bar; 8-cylinder crank at 60 fps for 2 s solves in well under 100 ms total in release and closes every loop to 1e-9; coupled camshaft turns at half speed; effort of a pendulum driver matches the textbook value
+- [x] check: cargo test -p pm-motion
 
-### T35 render-section · p:6 · m:sonnet · reads: section · owns: crates/pm-render/** · shares: crates/pm-engine/src/lib.rs, crates/pm-app/src/viewport/mod.rs (only to keep `RenderOptions` construction compiling) · deps: — · status: todo
-- [ ] `SectionPlane` in `RenderOptions` with clipping, per-part caps, hatch and cut outline per docs/section.md
-- [ ] `Renderer::set_part_transforms` applied to faces, edges, shadows, picking and caps
-- [ ] Render a multi-part scene cut on X, Y and Z, with and without hatch, and with one part moved by a transform, to out/T35-*.png; look at each
-- [ ] check: cargo test -p pm-render
+### T35 render-section · p:6 · m:sonnet · reads: section · owns: crates/pm-render/** · shares: crates/pm-engine/src/lib.rs, crates/pm-app/src/viewport/mod.rs (only to keep `RenderOptions` construction compiling) · deps: — · status: done
+- [x] `SectionPlane` in `RenderOptions` with clipping, per-part caps, hatch and cut outline per docs/section.md
+- [x] `Renderer::set_part_transforms` applied to faces, edges, shadows, picking and caps
+- [x] Render a multi-part scene cut on X, Y and Z, with and without hatch, and with one part moved by a transform, to out/T35-*.png; look at each
+- [x] check: cargo test -p pm-render
 
-### T36 sim · p:5 · m:sonnet · reads: motion · owns: crates/pm-sim/** · deps: — · status: todo
-- [ ] `simulate` on rapier3d: bodies with the given mass properties, convex-decomposed or trimesh colliders from the meshes, joints mapped to rapier joints, drivers as motors, loads as forces, gravity, unit scaling; frames in model units
-- [ ] Guard against blow-ups (`Unstable`), deterministic output for the same input
-- [ ] Tests: free fall matches g·t²/2; a pendulum's period within 2%; a box resting on a ground box stays put; a motor-driven slider-crank keeps its loop closed within 0.5 mm
-- [ ] check: cargo test -p pm-sim
+### T36 sim · p:5 · m:sonnet · reads: motion · owns: crates/pm-sim/** · deps: — · status: done
+- [x] `simulate` on rapier3d: bodies with the given mass properties, convex-decomposed or trimesh colliders from the meshes, joints mapped to rapier joints, drivers as motors, loads as forces, gravity, unit scaling; frames in model units
+- [x] Guard against blow-ups (`Unstable`), deterministic output for the same input
+- [x] Tests: free fall matches g·t²/2; a pendulum's period within 2%; a box resting on a ground box stays put; a motor-driven slider-crank keeps its loop closed within 0.5 mm
+- [x] check: cargo test -p pm-sim
 
 ## Phase 8 Motion in the product
 gate: cargo build --workspace && cargo test --workspace --exclude pm-app

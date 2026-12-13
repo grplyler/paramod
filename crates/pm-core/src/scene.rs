@@ -73,7 +73,7 @@ pub struct Scene {
     /// `mechanism` blocks: joints between the parts (CONTRACT T32).
     #[serde(default)]
     pub mechanisms: Vec<crate::Mechanism>,
-    /// `motion` blocks; each runs on the mechanism of the same index order it names.
+    /// `motion` blocks as (mechanism name, study); the study's own name is `MotionStudy::name`.
     #[serde(default)]
     pub motions: Vec<(String, crate::MotionStudy)>,
     /// Density in kg/m^3 per part (same order as `parts`); empty = use the material default.
