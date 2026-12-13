@@ -196,7 +196,7 @@ dialog button:focus-visible { outline: 3px solid #7fb2f0; outline-offset: 2px; }
       </div>
       <div><span class="field">Project</span><span class="value">paramod</span></div>
       <div><span class="field">Date</span><span class="value">2026-12-12</span></div>
-      <div><span class="field">Figures</span><span class="value">14</span></div>
+      <div><span class="field">Figures</span><span class="value">20</span></div>
     </div>
     <p class="lede">Key pictures from the first full build of Paramod, a parametric CAD app written in Rust on gpui and wgpu. Models are written in the Pmod language, built as exact B-rep where possible, and exported as STEP, renders and drawing sheets. Click any picture to see it larger.</p>
   </header>
@@ -235,6 +235,61 @@ dialog button:focus-visible { outline: 3px solid #7fb2f0; outline-offset: 2px; }
           <strong>Problems tab with a syntax error</strong>
           <span>The last good geometry stays on screen while the source has an error.</span>
           <code>screenshots/app-problems.png</code>
+        </figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section aria-labelledby="h-sketch">
+    <h2 id="h-sketch">Sketching and assemblies</h2>
+    <p class="note">Window captures from the same self-test run, with the mouse and keyboard events sent into the real window. The assistant panel is empty in these runs.</p>
+    <div class="grid two">
+      <figure>
+        <button type="button" data-zoom="screenshots/app-sketch-dimension.png" aria-label="Enlarge: sketch with a dimension field open"><img src="screenshots/app-sketch-dimension.png" width="1440" height="932" alt="Paramod in sketch mode: a rectangle and a circle on the XY plane in blue with horizontal and vertical glyphs, a width dimension of 40 and an expression field open on it with the value selected, the status line reading 5 degrees of freedom."></button>
+        <figcaption>
+          <strong>Sketch mode, typing a dimension</strong>
+          <span>Rectangle and circle drawn with the mouse. The field opens with the value selected, so typing <code>w</code> replaces it; any expression using parameters works.</span>
+          <code>screenshots/app-sketch-dimension.png</code>
+        </figcaption>
+      </figure>
+      <figure>
+        <button type="button" data-zoom="screenshots/app-sketch-constrained.png" aria-label="Enlarge: fully constrained sketch"><img src="screenshots/app-sketch-constrained.png" width="1440" height="932" alt="Paramod in sketch mode: the same rectangle and circle in white with dimensions w = 40, h = 25 and R h / 5 = 5, a fix glyph on the circle centre, and the status line reading Fully constrained."></button>
+        <figcaption>
+          <strong>Fully constrained</strong>
+          <span>Dimensions <code>w</code>, <code>h</code> and <code>h / 5</code> plus a fixed centre leave no degrees of freedom. The sketch is written back into the source in the drawer.</span>
+          <code>screenshots/app-sketch-constrained.png</code>
+        </figcaption>
+      </figure>
+      <figure>
+        <button type="button" data-zoom="screenshots/app-sketch-extrude.png" aria-label="Enlarge: extruded sketch after parameter changes"><img src="screenshots/app-sketch-extrude.png" width="1440" height="932" alt="Paramod 3D view: a flat rectangular block with a round hole next to a small pin, parameters w = 60 and h = 35 in the left panel."></button>
+        <figcaption>
+          <strong>Extruded, and following the parameters</strong>
+          <span>The sketch extruded as a new part <code>extrude1</code>. Setting <code>w</code> to 60 and <code>h</code> to 35 resized the block and the hole (radius <code>h / 5</code>).</span>
+          <code>screenshots/app-sketch-extrude.png</code>
+        </figcaption>
+      </figure>
+      <figure>
+        <button type="button" data-zoom="screenshots/app-assembly-table.png" aria-label="Enlarge: table assembly tree with one leg selected"><img src="screenshots/app-assembly-table.png" width="1440" height="932" alt="Paramod with the table example: the parts tree lists the table assembly with its top, four legs and bolts imported from another file; leg 2 is selected and highlighted blue in the 3D view."></button>
+        <figcaption>
+          <strong>Assembly tree: table</strong>
+          <span>Four legs share one definition; the bolts come from <code>parts/bolt.pmod</code>. Each row has a hide toggle, Alt-click isolates, and selecting a row highlights that instance.</span>
+          <code>screenshots/app-assembly-table.png</code>
+        </figcaption>
+      </figure>
+      <figure>
+        <button type="button" data-zoom="screenshots/app-assembly-caster.png" aria-label="Enlarge: cart with four swivel casters"><img src="screenshots/app-assembly-caster.png" width="1440" height="932" alt="Paramod with the cart example: a wooden deck on four swivel casters in the 3D view, and a parts tree listing caster 1 to caster 4, each with plate, stem, fork and wheel."></button>
+        <figcaption>
+          <strong>Nested sub-assemblies: cart</strong>
+          <span>One caster (plate, stem, fork, wheel) placed four times under the cart. Counts show on each assembly row.</span>
+          <code>screenshots/app-assembly-caster.png</code>
+        </figcaption>
+      </figure>
+      <figure>
+        <button type="button" data-zoom="screenshots/app-sheet-size.png" aria-label="Enlarge: Drawings tab with the sheet size set to A3"><img src="screenshots/app-sheet-size.png" width="1440" height="932" alt="Paramod with the Drawings tab open: a Sheet selector set to A3 (420 x 297 mm) above the drawing sheet of the plate with a gusset."></button>
+        <figcaption>
+          <strong>Drawings tab: sheet size</strong>
+          <span>Drawings without their own <code>sheet</code> line use Letter, or the size picked here, which is remembered in <code>~/.config/paramod/settings.toml</code>.</span>
+          <code>screenshots/app-sheet-size.png</code>
         </figcaption>
       </figure>
     </div>

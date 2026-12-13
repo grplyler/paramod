@@ -420,6 +420,9 @@ const SELECT_Y: f32 = 354.;
 const SKETCH_BAR_Y: f32 = 53.;
 const CONSTRAINT_Y: f32 = 83.;
 const FINISH_X: f32 = 1044.;
+// The viewport's own "Fit" pill (top right of the 3D view).
+const VP_FIT_X: f32 = 1071.;
+const VP_FIT_Y: f32 = 59.;
 // Parts tree (see 40-assembly-tree.png): window y of the first row, eye column.
 const TREE_ROW0_Y: f32 = 69.;
 const TREE_EYE_X: f32 = 28.;
@@ -1520,6 +1523,7 @@ async fn script(d: &mut Drv) {
             pv.is_some_and(|(s, v)| (s[0] - 40.).abs() < 0.1 && (s[1] - 25.).abs() < 0.1 && (s[2] - 10.).abs() < 0.1 && (v - want_vol).abs() < want_vol * 0.02),
             format!("{pv:?} want volume ~{want_vol:.0}"),
         );
+        d.click((VP_FIT_X, VP_FIT_Y)).await; // the camera still frames the old pin: Fit
         d.shot("54-extruded").await;
         // Change the params and the part follows.
         d.act(|w, _, _| w.doc.send(Request::SetParam("w".into(), Value::Num(60.))));
@@ -1532,6 +1536,7 @@ async fn script(d: &mut Drv) {
         d.sleep(300).await;
         let pv = part(d);
         d.check("loop: changing param h to 35 changes depth and the circle follows", pv.is_some_and(|(s, v)| (s[1] - 35.).abs() < 0.1 && v < 60. * 35. * 10. - 100.), format!("{pv:?}"));
+        d.click((VP_FIT_X, VP_FIT_Y)).await;
         d.shot("55-param-followed").await;
         // Re-enter the sketch and edit the `w` dimension by double click.
         d.act(|w, _, cx| w.enter_sketch("sketch1", cx));
@@ -1664,6 +1669,18 @@ async fn script(d: &mut Drv) {
         d.click((120., leg2_y)).await;
         let sel2 = d.read(|w, cx| w.viewport.read(cx).selected());
         d.check("assembly ui: clicking it again clears the selection", sel2.is_none(), format!("{sel2:?}"));
+        // the other two bundled assembly examples open cleanly in the app
+        for (file, shot) in [("examples/caster.pmod", "76-caster"), ("examples/sketch_plate.pmod", "77-sketch-plate")] {
+            d.act(move |w, _, _| w.open_path(PathBuf::from(file)));
+            d.idle().await;
+            d.sleep(800).await;
+            let (parts, errs, tris, sketches) = d.read(|w, _| {
+                (w.snap.parts.len(), w.snap.summary.errors, w.snap.meshes.iter().map(|m| m.mesh.indices.len() / 3).sum::<usize>(), w.snap.sketches.len())
+            });
+            let msgs = d.read(|w, _| w.snap.diagnostics.iter().map(|x| x.message.clone()).collect::<Vec<_>>());
+            d.check(&format!("examples: {file} opens with parts and geometry and no errors"), parts > 0 && tris > 0 && errs == 0, format!("{parts} parts, {tris} tris, {sketches} sketches, {errs} errors, {msgs:?}"));
+            d.shot(shot).await;
+        }
     }
 
     if d.want("assembly") {
