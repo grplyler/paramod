@@ -331,7 +331,8 @@ impl Engine {
     }
     fn render_static(&self, view: ViewPreset, width: u32, height: u32, section: Option<SectionPlane>) -> anyhow::Result<Vec<u8>> {
         let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
-        for b in self.meshes.iter().filter_map(|m| m.mesh.aabb()) {
+        // Frame what stays visible: each part's box cut back to the kept side of the section.
+        for b in self.meshes.iter().filter_map(|m| m.mesh.aabb()).filter_map(|b| section_box(b, section)) {
             for i in 0..3 {
                 lo[i] = lo[i].min(b.min[i]);
                 hi[i] = hi[i].max(b.max[i]);
@@ -344,6 +345,29 @@ impl Engine {
         let opts = pm_render::RenderOptions { backdrop: pm_render::Backdrop::Light, section, ..Default::default() };
         pm_render::encode_png(&r.render(&camera, &opts, width.clamp(16, 4096), height.clamp(16, 4096)))
     }
+}
+
+/// `b` cut back to the side of `section` that stays visible (`dot(p, n) <= offset`); `None` when
+/// none of it does. Exact for axis-aligned planes; any other plane keeps or drops the whole box.
+pub(crate) fn section_box(b: pm_core::Aabb, section: Option<SectionPlane>) -> Option<pm_core::Aabb> {
+    let Some(s) = section.filter(|s| s.normal.is_finite() && s.offset.is_finite() && s.normal.length_squared() > 1e-12) else { return Some(b) };
+    let n = s.normal;
+    let axes: Vec<usize> = (0..3).filter(|&i| n[i] != 0.0).collect();
+    let (mut lo, mut hi) = (b.min, b.max);
+    if let [k] = axes[..] {
+        let cut = s.offset / n[k];
+        if n[k] > 0.0 {
+            hi[k] = hi[k].min(cut);
+        } else {
+            lo[k] = lo[k].max(cut);
+        }
+        return (lo[k] <= hi[k]).then_some(pm_core::Aabb { min: lo, max: hi });
+    }
+    let kept = (0..8).any(|c| {
+        let p = glam::Vec3::new(if c & 1 == 0 { lo[0] } else { hi[0] }, if c & 2 == 0 { lo[1] } else { hi[1] }, if c & 4 == 0 { lo[2] } else { hi[2] });
+        p.dot(n) <= s.offset
+    });
+    kept.then_some(b)
 }
 
 /// CONTRACT (T20): sketch and param editing. Every method rewrites the source through pm-lang and

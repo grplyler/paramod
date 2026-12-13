@@ -284,7 +284,7 @@ impl Engine {
     }
 
     /// Bounds of every mesh over the whole study (so a camera framed on it never clips the motion).
-    fn motion_bounds(&self, r: &MotionResult) -> Option<Aabb> {
+    fn motion_bounds(&self, r: &MotionResult, section: Option<SectionPlane>) -> Option<Aabb> {
         let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
         let step = (r.frames.len() / 48).max(1);
         let boxes: Vec<Option<Aabb>> = self.meshes.iter().map(|m| m.mesh.aabb()).collect();
@@ -292,13 +292,20 @@ impl Engine {
             let xf = r.part_transforms(fi);
             for (b, t) in boxes.iter().zip(&xf) {
                 let Some(b) = b else { continue };
+                // The part's box where it is at this frame, cut back to the visible side.
+                let (mut plo, mut phi) = ([f32::MAX; 3], [f32::MIN; 3]);
                 for c in 0..8 {
                     let p = glam::Vec3::new(if c & 1 == 0 { b.min[0] } else { b.max[0] }, if c & 2 == 0 { b.min[1] } else { b.max[1] }, if c & 4 == 0 { b.min[2] } else { b.max[2] });
                     let q = t.transform_point3(p);
                     for i in 0..3 {
-                        lo[i] = lo[i].min(q[i]);
-                        hi[i] = hi[i].max(q[i]);
+                        plo[i] = plo[i].min(q[i]);
+                        phi[i] = phi[i].max(q[i]);
                     }
+                }
+                let Some(pb) = crate::section_box(Aabb { min: plo, max: phi }, section) else { continue };
+                for i in 0..3 {
+                    lo[i] = lo[i].min(pb.min[i]);
+                    hi[i] = hi[i].max(pb.max[i]);
                 }
             }
         }
@@ -331,7 +338,7 @@ impl Engine {
         section: Option<SectionPlane>,
         mut sink: impl FnMut(usize, pm_render::Frame) -> anyhow::Result<()>,
     ) -> anyhow::Result<()> {
-        let bounds = self.motion_bounds(r).ok_or_else(|| anyhow::anyhow!("the model has no geometry to render; check the diagnostics with `get_source`"))?;
+        let bounds = self.motion_bounds(r, section).ok_or_else(|| anyhow::anyhow!("the model has no geometry to render; check the diagnostics with `get_source`"))?;
         let camera = pm_render::Camera::preset(view, bounds);
         let mut rend = pm_render::Renderer::new()?;
         rend.set_meshes(&self.meshes);

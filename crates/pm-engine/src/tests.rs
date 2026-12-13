@@ -121,3 +121,15 @@ drawing "cart" { view front }
     assert_eq!(one.len(), 2, "one caster: stem and wheel");
     assert_eq!(all.len(), 4);
 }
+
+#[test]
+fn section_box_frames_the_visible_side() {
+    use crate::section_box;
+    let b = pm_core::Aabb { min: [-10.0, -5.0, 0.0], max: [10.0, 5.0, 4.0] };
+    let cut = |s: &str| section_box(b, Some(crate::parse_section(s).unwrap()));
+    assert_eq!(cut("x=2").unwrap().max, [2.0, 5.0, 4.0]);
+    assert_eq!(cut("x=2").unwrap().min, [-10.0, -5.0, 0.0]);
+    assert_eq!(cut("x=2,flip").unwrap().min, [2.0, -5.0, 0.0]);
+    assert!(cut("z=-1").is_none(), "wholly beyond the plane");
+    assert_eq!(section_box(b, None), Some(b));
+}
