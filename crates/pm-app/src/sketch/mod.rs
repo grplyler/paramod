@@ -576,7 +576,7 @@ impl SketchEditor {
                 self.note = None;
             }
             "backspace" | "delete" => self.delete_selection(cx),
-            "f" => self.fit(cx),
+            "f" | "home" => self.fit(cx),
             "x" => self.toggle_construction(cx),
             k => match Tool::from_key(k) {
                 Some(t) => self.set_tool(t, cx),

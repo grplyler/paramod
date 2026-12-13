@@ -570,12 +570,17 @@ impl Workspace {
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
                             .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
                             .when(r.asm, |d| d.font_weight(gpui::FontWeight::SEMIBOLD))
                             .child(r.name.clone()),
                     )
                     .child(
                         div()
+                            .flex_none()
+                            .whitespace_nowrap()
                             .text_size(px(10.))
                             .text_color(Theme::text_faint())
                             .child(info),
@@ -631,9 +636,11 @@ impl Workspace {
                             w.enter_sketch(&n2, cx);
                         }
                     }))
-                    .child(div().flex_1().child(name))
+                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(name))
                     .child(
                         div()
+                            .flex_none()
+                            .whitespace_nowrap()
                             .text_size(px(10.))
                             .text_color(Theme::text_faint())
                             .child(format!("{} {}", plane_label(s.plane), s.offset)),

@@ -621,7 +621,7 @@ impl Workspace {
                     Series::Effort(d) => (r.efforts.get(d).cloned().unwrap_or_default(), if mech.joints.get(study.as_ref().and_then(|s| s.drivers.get(d)).map(|d| d.joint).unwrap_or(0)).is_some_and(|jt| is_angle(jt.kind)) { "N·m".into() } else { "N".into() }),
                 };
                 let (lo, hi) = vals.iter().fold((f64::MAX, f64::MIN), |(a, b), v| (a.min(*v), b.max(*v)));
-                let label = format!("{name}  [{unit}]  min {lo:.2}  max {hi:.2}");
+                let label = format!("{name}  [{unit}]  min {}  max {}", sig3(lo), sig3(hi));
                 let n = vals.len();
                 let cur_i = self.motion.frame.min(n.saturating_sub(1));
                 let vals = Arc::new(vals);
@@ -723,4 +723,35 @@ fn plot_canvas(vals: Arc<Vec<f64>>, cur: usize) -> impl IntoElement {
         },
     )
     .size_full()
+}
+
+
+/// Three significant digits, so small efforts do not print as "-0.00".
+fn sig3(v: f64) -> String {
+    let a = v.abs();
+    if !v.is_finite() {
+        return "-".into();
+    }
+    if a == 0.0 {
+        return "0".into();
+    }
+    if !(1e-3..1e6).contains(&a) {
+        return format!("{v:.2e}");
+    }
+    let dec = (2 - a.log10().floor() as i32).clamp(0, 6) as usize;
+    format!("{v:.dec$}")
+}
+
+#[cfg(test)]
+mod sig_tests {
+    use super::sig3;
+    #[test]
+    fn small_values_keep_their_digits() {
+        assert_eq!(sig3(0.0), "0");
+        assert_eq!(sig3(-0.00123), "-0.00123");
+        assert_eq!(sig3(0.0004567), "4.57e-4");
+        assert_eq!(sig3(12.3456), "12.3");
+        assert_eq!(sig3(1234.6), "1235");
+        assert_eq!(sig3(-0.5), "-0.500");
+    }
 }

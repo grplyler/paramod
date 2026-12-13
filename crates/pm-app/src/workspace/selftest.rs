@@ -1738,9 +1738,382 @@ async fn script(d: &mut Drv) {
         }
     }
 
+    if d.want("nav") {
+        nav_script(d).await;
+    }
     if d.want("motion") {
         motion_script(d).await;
     }
+    if std::env::var("PM_SELFTEST_ONLY").map(|v| v.split(',').any(|x| x == "v8")).unwrap_or(false) {
+        // Not part of a plain run: the V8 needs a release build and 15-20 s per rebuild.
+        v8_script(d).await;
+    }
+}
+
+/// The real `examples/v8.pmod` (not a copy): play "show", cut it through cylinder 1 in the right
+/// view, scrub, then change `stroke` and see the model rebuild and the study re-solve.
+/// Run with `RELEASE=1 PM_SELFTEST_ONLY=v8 ./run.sh selftest out/v8`.
+async fn v8_script(d: &mut Drv) {
+    let path = PathBuf::from("examples/v8.pmod");
+    d.act(move |w, _, _| w.open_path(path));
+    let up = d.until(240_000, |w, _| w.title.contains("v8.pmod") && w.snap.parts.len() > 20 && !w.snap.motions.is_empty() && !w.busy && w.inflight.is_none()).await;
+    let (title, errs, warns, nparts) = d.read(|w, _| (w.title.clone(), w.snap.summary.errors, w.snap.summary.warnings, w.snap.parts.len()));
+    d.check("v8: the title bar reads v8.pmod", title.contains("v8.pmod") && !title.contains("work.pmod"), format!("{title:?}"));
+    d.check("v8: the V8 builds without errors", up && errs == 0, format!("{nparts} parts, {errs} errors, {warns} warnings"));
+    d.note("v8", format!("{warns} warnings (a B-rep timeout warning on the block means: rerun with PARAMOD_BREP_TIMEOUT=60+)"));
+    d.sleep(800).await;
+
+    // Motion tab, study "show".
+    d.act(|w, _, cx| {
+        w.drawer_open = true;
+        w.drawer_tab = 0;
+        cx.notify();
+    });
+    d.sleep(200).await;
+    d.click((MOTION_TAB_X, TAB_Y)).await;
+    let show = d.read(|w, _| w.snap.motions.iter().position(|m| m.1.name == "show"));
+    d.check("v8: the model has a study called show", show.is_some(), format!("{:?}", d.read(|w, _| w.snap.motions.iter().map(|m| m.1.name.clone()).collect::<Vec<_>>())));
+    d.act(move |w, _, cx| w.motion_pick_study(show.unwrap_or(0), cx));
+    let solved = d.until(120_000, |w, _| w.motion.result.as_ref().is_some_and(|r| r.study.name == "show" && w.motion.result_rev == w.snap.revision)).await;
+    d.check("v8: study show solves", solved, format!("error {:?}", d.read(|w, _| w.motion.error.clone())));
+    let piston = d.read(|w, _| w.snap.parts.iter().position(|p| p.name.contains("piston"))).unwrap_or(0);
+    let travel = |d: &Drv| {
+        d.read(|w, _| {
+            let mi = w.snap.meshes.iter().position(|m| m.part == piston)?;
+            let r = w.motion.result.as_ref()?;
+            let zs: Vec<f32> = (0..r.frames.len()).map(|f| r.part_transforms(f).get(mi).map(|m| m.w_axis.z).unwrap_or(0.0)).collect();
+            Some(zs.iter().cloned().fold(f32::MIN, f32::max) - zs.iter().cloned().fold(f32::MAX, f32::min))
+        })
+    };
+    let stroke0 = num_of(d.param("stroke"));
+    let t0 = travel(d).unwrap_or(0.0) as f64;
+    // The first piston runs along a bore tilted by the bank angle, so only its z share is measured:
+    // travel is proportional to the stroke.
+    d.check("v8: the piston moves over the cycle", t0 > 10.0, format!("z travel {t0:.2} (stroke {stroke0:.2})"));
+
+    // Play for a moment with a real click, then pause.
+    d.click((MOTION_PLAY_X, MOTION_ROW_Y)).await;
+    d.sleep(1_200).await;
+    let (playing, frame) = d.read(|w, _| (w.motion.playing, w.motion.frame));
+    d.check("v8: Play advances the study", playing && frame > 0, format!("playing={playing} frame={frame}"));
+    d.click((MOTION_PLAY_X, MOTION_ROW_Y)).await;
+    d.act(|w, _, cx| w.motion_set_time(1.5, cx));
+    d.sleep(600).await;
+    d.shot("v8-motion").await;
+
+    // Right view with the numpad key, then the cut through cylinder 1.
+    let (area, _) = d.read(|w, cx| (w.viewport.read(cx).probe().1, ()));
+    let vp_click = (f32::from(area.origin.x) + 40., f32::from(area.origin.y) + 60.);
+    d.click(vp_click).await; // focus the viewport (empty corner)
+    d.key("3").await;
+    settle(d).await;
+    d.key("home").await;
+    settle(d).await;
+    let k = d.view().0;
+    d.check("v8: key 3 gives the orthographic Right view", super::super::viewport::nav::axis_view(&k) == Some(pm_render::ViewPreset::Right) && k.ortho, format!("yaw {:.2} ortho {}", k.yaw, k.ortho));
+    for _ in 0..3 {
+        d.key("+").await; // zoom in with the keypad plus
+    }
+    let (ax, ay) = (f32::from(area.origin.x), f32::from(area.origin.y) + f32::from(area.size.height));
+    d.click((ax + 8. + 2. + 24., ay - 8. - 2. - 10.)).await; // the Section pill
+    d.act(|w, _, cx| {
+        w.viewport.update(cx, |v, cx| {
+            let mut s = v.section();
+            s.axis = 0;
+            s.hatch = false;
+            v.set_section(s, cx);
+            v.set_section_offset(-11.5, cx);
+        })
+    });
+    d.sleep(900).await;
+    let (plane, off) = d.read(|w, cx| (w.viewport.read(cx).requested_section(), w.viewport.read(cx).section_offset()));
+    d.check("v8: section on, axis X, offset -11.5", plane.is_some_and(|p| p.normal.x > 0.5 && (p.offset + 11.5).abs() < 1e-3) && (off + 11.5).abs() < 1e-3, format!("{plane:?}"));
+
+    // Two scrub positions: the pistons stand at different heights in the bores.
+    let dz = |d: &Drv| d.read(|w, cx| w.viewport.read(cx).part_transform(piston).w_axis.z);
+    d.act(|w, _, cx| w.motion_set_time(0.0, cx));
+    d.sleep(900).await;
+    let za = dz(d);
+    d.shot("v8-section-a").await;
+    d.act(|w, _, cx| w.motion_set_time(1.0, cx));
+    d.sleep(900).await;
+    let zb = dz(d);
+    d.shot("v8-section-b").await;
+    d.check("v8: scrubbing moves the pistons in the bores", (za - zb).abs() > 5.0, format!("piston z {za:.1} then {zb:.1}"));
+
+    // Change the stroke with a real drag on its slider: the model rebuilds and the study re-solves.
+    let (rev0, res0) = d.read(|w, _| (w.snap.revision, w.motion.result.as_ref().map(|r| std::sync::Arc::as_ptr(r) as usize)));
+    let b = d.read(|w, _| w.slider_bounds.get("stroke").map(|c| c.get()));
+    if let Some(b) = b {
+        let y = centre(b).1;
+        let (x0, wd) = (f32::from(b.origin.x), f32::from(b.size.width));
+        // stroke is [60..100]: 0.5 of the track is 80
+        d.drag((x0 + wd * 0.71, y), (x0 + wd * 0.5, y), 2, MouseButton::Left, NONE).await;
+    }
+    let rebuilt = d.until(300_000, |w, _| w.snap.revision > rev0 && !w.busy && w.inflight.is_none() && w.motion.result.is_some() && w.motion.result_rev == w.snap.revision && w.motion.result.as_ref().map(|r| std::sync::Arc::as_ptr(r) as usize) != res0).await;
+    let stroke1 = num_of(d.param("stroke"));
+    let t1 = travel(d).unwrap_or(0.0) as f64;
+    d.check("v8: changing stroke rebuilds the model and re-solves the study", rebuilt && (stroke1 - stroke0).abs() > 3.0 && (t1 / t0 - stroke1 / stroke0).abs() < 0.02, format!("rev {rev0} -> {}, stroke {stroke0:.1} -> {stroke1:.1}, piston travel {t0:.1} -> {t1:.1}", d.rev()));
+    d.sleep(600).await;
+    d.shot("v8-after-stroke").await;
+}
+
+async fn settle(d: &Drv) {
+    d.until(3_000, |w, cx| !w.viewport.read(cx).animating()).await;
+}
+
+/// Blender style navigation (T43) with synthetic input through the window pipeline: middle-drag
+/// gestures, trackpad scroll and pinch, the numpad keys, the gizmo, and the sketch canvas.
+async fn nav_script(d: &mut Drv) {
+    use pm_render::ViewPreset as V;
+    let cam = |d: &Drv| d.read(|w, cx| w.viewport.read(cx).probe().0);
+    d.click((1145., TB_Y)).await; // Iso (the button frames the model)
+    d.click((1319., TB_Y)).await; // Fit
+    settle(d).await;
+    d.sleep(300).await;
+    let (_, area, ..) = d.view();
+    let c = centre(area);
+
+    // ---- mouse ----
+    let c0 = cam(d);
+    d.drag(c, (c.0 + 100., c.1 - 40.), 10, MouseButton::Middle, NONE).await;
+    let c1 = cam(d);
+    d.check("nav: middle-drag orbits", (c1.yaw - c0.yaw).abs() > 0.3 && (c1.pitch - c0.pitch).abs() > 0.1, format!("yaw {:.2} -> {:.2}, pitch {:.2} -> {:.2}", c0.yaw, c1.yaw, c0.pitch, c1.pitch));
+    d.check("nav: middle-drag right turns the model right (yaw decreases)", c1.yaw < c0.yaw, format!("{:.2} -> {:.2}", c0.yaw, c1.yaw));
+    d.drag(c, (c.0 + 80., c.1 + 30.), 8, MouseButton::Middle, SHIFT).await;
+    let c2 = cam(d);
+    d.check("nav: shift+middle-drag pans", (c2.target - c1.target).length() > 1e-3 && (c2.yaw - c1.yaw).abs() < 1e-4, format!("target moved {:.3}", (c2.target - c1.target).length()));
+    d.drag(c, (c.0, c.1 - 60.), 8, MouseButton::Middle, CTRL).await;
+    let c3 = cam(d);
+    d.check("nav: ctrl+middle-drag up zooms in", c3.distance < c2.distance * 0.9 && (c3.yaw - c2.yaw).abs() < 1e-4, format!("distance {:.1} -> {:.1}", c2.distance, c3.distance));
+    d.drag(c, (c.0 + 90., c.1), 8, MouseButton::Left, ALT).await;
+    let c4 = cam(d);
+    d.check("nav: alt+left-drag orbits (three-button emulation)", (c4.yaw - c3.yaw).abs() > 0.3, format!("yaw {:.2} -> {:.2}", c3.yaw, c4.yaw));
+    let shift_alt = Modifiers { shift: true, alt: true, ..NONE };
+    d.drag(c, (c.0 + 60., c.1), 6, MouseButton::Left, shift_alt).await;
+    let c5 = cam(d);
+    d.check("nav: shift+alt+left-drag pans", (c5.target - c4.target).length() > 1e-3 && (c5.yaw - c4.yaw).abs() < 1e-4, format!("target moved {:.3}", (c5.target - c4.target).length()));
+
+    // wheel zooms toward the cursor: the model point under the cursor stays under it
+    d.click((1145., TB_Y)).await;
+    d.click((1319., TB_Y)).await;
+    settle(d).await;
+    d.sleep(200).await;
+    let (cm, area, ..) = d.view();
+    let at = (area.origin.x.as_f32() + area.size.width.as_f32() * 0.8, area.origin.y.as_f32() + area.size.height.as_f32() * 0.3);
+    let project = |cm: &pm_render::Camera, p: pm_core::glam::Vec3, area: Bounds<Pixels>| {
+        let aspect = area.size.width.as_f32() / area.size.height.as_f32();
+        let q = cm.proj_matrix(aspect, 0.1, 1e6) * cm.view_matrix() * p.extend(1.0);
+        (q.x / q.w, q.y / q.w)
+    };
+    // the world point on the target plane under `at`
+    let (r, u, _) = cm.basis();
+    let ndc = ((at.0 - area.origin.x.as_f32()) / area.size.width.as_f32() * 2. - 1., 1. - (at.1 - area.origin.y.as_f32()) / area.size.height.as_f32() * 2.);
+    let hh = cm.view_height() * 0.5;
+    let aspect = area.size.width.as_f32() / area.size.height.as_f32();
+    let pt = cm.target + r * ndc.0 * hh * aspect + u * ndc.1 * hh;
+    d.scroll(at, ScrollDelta::Lines(point(0., 3.)), NONE);
+    d.sleep(200).await;
+    let cz = cam(d);
+    let (a, b) = (project(&cm, pt, area), project(&cz, pt, area));
+    d.check("nav: wheel zooms in toward the cursor", cz.distance < cm.distance * 0.8 && (cz.target - cm.target).length() > 1e-3, format!("distance {:.1} -> {:.1}", cm.distance, cz.distance));
+    d.check("nav: the point under the cursor stays under it (perspective, target depth)", (a.0 - b.0).abs() < 0.02 && (a.1 - b.1).abs() < 0.02, format!("{a:?} -> {b:?}"));
+    d.scroll(at, ScrollDelta::Lines(point(0., 1.)), SHIFT);
+    d.sleep(100).await;
+    let cs = cam(d);
+    d.check("nav: shift+wheel pans", (cs.target - cz.target).length() > 1e-3 && (cs.distance - cz.distance).abs() < 1e-4, format!("{:?}", cs.target - cz.target));
+    d.scroll(c, ScrollDelta::Pixels(point(px(30.), px(0.))), SHIFT);
+    d.sleep(100).await;
+    let cp = cam(d);
+    d.check("nav: trackpad shift+scroll pans", (cp.target - cs.target).length() > 1e-4, format!("{:?}", cp.target - cs.target));
+    d.scroll(c, ScrollDelta::Pixels(point(px(40.), px(0.))), NONE);
+    d.sleep(100).await;
+    let co = cam(d);
+    d.check("nav: trackpad two-finger scroll orbits", (co.yaw - cp.yaw).abs() > 0.1, format!("yaw {:.2} -> {:.2}", cp.yaw, co.yaw));
+    d.dispatch(PlatformInput::Pinch(PinchEvent { position: p(at.0, at.1), delta: 0.3, modifiers: NONE, phase: TouchPhase::Moved }));
+    d.sleep(100).await;
+    let cq = cam(d);
+    d.check("nav: pinch zooms in toward the cursor", cq.distance < co.distance * 0.85 && (cq.target - co.target).length() > 1e-4, format!("distance {:.1} -> {:.1}", co.distance, cq.distance));
+
+    // ---- keys (the viewport has focus after the mouse down above) ----
+    d.click((1145., TB_Y)).await;
+    d.click((1319., TB_Y)).await;
+    settle(d).await;
+    d.act(|w, win, cx| { let h = w.viewport.read(cx).focus_handle(cx); win.focus(&h, cx); });
+    d.sleep(100).await;
+    for (keys, want) in [("1", V::Front), ("ctrl-1", V::Back), ("3", V::Right), ("ctrl-3", V::Left), ("7", V::Top), ("ctrl-7", V::Bottom)] {
+        d.key(keys).await;
+        settle(d).await;
+        let k = cam(d);
+        let got = super::super::viewport::nav::axis_view(&k);
+        d.check(&format!("nav: key {keys} looks {want:?} and is orthographic"), got == Some(want) && k.ortho, format!("{got:?} ortho={} yaw={:.2} pitch={:.2}", k.ortho, k.yaw, k.pitch));
+    }
+    d.key("1").await;
+    settle(d).await;
+    d.key("9").await;
+    settle(d).await;
+    let k = cam(d);
+    d.check("nav: key 9 looks from the opposite side", super::super::viewport::nav::axis_view(&k) == Some(V::Back), format!("{:?}", super::super::viewport::nav::axis_view(&k)));
+    d.shot("98-nav-ortho-back").await;
+    d.key("5").await;
+    let k5 = cam(d);
+    d.check("nav: key 5 toggles perspective (and the Ortho pill follows)", !k5.ortho && !d.read(|w, cx| w.viewport.read(cx).display().ortho), format!("ortho={}", k5.ortho));
+    d.key("5").await;
+    d.check("nav: key 5 again goes orthographic", cam(d).ortho && d.read(|w, cx| w.viewport.read(cx).display().ortho), "");
+    d.key("7").await;
+    settle(d).await;
+    d.key("5").await;
+    d.key("5").await;
+    d.drag(c, (c.0 + 40., c.1 + 10.), 6, MouseButton::Middle, NONE).await;
+    d.check("nav: explicit ortho survives an orbit", cam(d).ortho, "");
+    d.key("7").await;
+    settle(d).await;
+    d.key("5").await; // perspective
+    d.key("1").await; // axis view -> auto ortho
+    settle(d).await;
+    d.drag(c, (c.0 + 40., c.1 + 10.), 6, MouseButton::Middle, NONE).await;
+    let ka = cam(d);
+    d.check("nav: orbiting away from an axis view returns to perspective", !ka.ortho && !d.read(|w, cx| w.viewport.read(cx).display().ortho), format!("ortho={}", ka.ortho));
+    d.key("1").await;
+    settle(d).await;
+    let k0 = cam(d);
+    d.key("6").await;
+    let k1 = cam(d);
+    d.check("nav: key 6 orbits 15 degrees", ((k0.yaw - k1.yaw).to_degrees().abs() - 15.0).abs() < 0.5, format!("yaw {:.1} -> {:.1} deg", k0.yaw.to_degrees(), k1.yaw.to_degrees()));
+    d.key("8").await;
+    let k2 = cam(d);
+    d.check("nav: key 8 orbits up 15 degrees", ((k2.pitch - k1.pitch).to_degrees().abs() - 15.0).abs() < 0.5, format!("pitch {:.1} -> {:.1} deg", k1.pitch.to_degrees(), k2.pitch.to_degrees()));
+    d.key("4").await;
+    d.key("2").await;
+    let k3 = cam(d);
+    d.check("nav: keys 4 and 2 undo 6 and 8", (k3.yaw - k0.yaw).abs() < 0.01 && (k3.pitch - k0.pitch).abs() < 0.01, format!("yaw {:.3} vs {:.3}", k3.yaw, k0.yaw));
+    d.key("1").await;
+    settle(d).await;
+    let k4 = cam(d);
+    d.key("ctrl-6").await;
+    let k5 = cam(d);
+    d.check("nav: ctrl+6 pans right", (k5.target - k4.target).length() > 1e-3 && (k5.yaw - k4.yaw).abs() < 1e-5, format!("{:?}", k5.target - k4.target));
+    d.key("+").await;
+    let k6 = cam(d);
+    d.key("-").await;
+    let k7 = cam(d);
+    d.check("nav: + zooms in and - zooms out", k6.distance < k5.distance && k7.distance > k6.distance, format!("{:.1} {:.1} {:.1}", k5.distance, k6.distance, k7.distance));
+    d.key("home").await;
+    settle(d).await;
+    let kh = cam(d);
+    d.check("nav: Home frames the whole model", (kh.target - d.read(|w, cx| w.viewport.read(cx).goal_camera().target)).length() < 1e-5 && kh.distance > 0.0, format!("distance {:.1}", kh.distance));
+    // `.` frames the selection
+    let n = d.read(|w, _| w.snap.parts.len());
+    if n > 0 {
+        d.act(|w, _, cx| w.viewport.update(cx, |v, cx| v.set_selected(Some(0), cx)));
+        d.key("1").await;
+        d.key(".").await;
+        settle(d).await;
+        let ks = cam(d);
+        d.check("nav: . frames the selected part", ks.distance < kh.distance * 1.01, format!("distance {:.1} vs {:.1}", ks.distance, kh.distance));
+        d.act(|w, _, cx| w.viewport.update(cx, |v, cx| v.set_selected(None, cx)));
+    }
+    // keys typed into a text field are not navigation
+    d.act(|w, win, cx| {
+        w.viewport.update(cx, |v, cx| {
+            let mut s = v.section();
+            s.on = true;
+            v.set_section(s, cx);
+        });
+        let _ = win;
+    });
+    d.sleep(300).await;
+    d.act(|w, win, cx| w.viewport.update(cx, |v, cx| v.focus_section_field(win, cx)));
+    d.sleep(100).await;
+    let before = cam(d);
+    d.key("7").await;
+    d.sleep(300).await;
+    d.check("nav: a digit typed into the section field does not change the view", cam(d) == before && !d.read(|w, cx| w.viewport.read(cx).animating()), "");
+    d.act(|w, _, cx| w.viewport.update(cx, |v, cx| {
+        let mut s = v.section();
+        s.on = false;
+        v.set_section(s, cx);
+    }));
+
+    // ---- gizmo ----
+    d.click((1145., TB_Y)).await; // Iso
+    settle(d).await;
+    d.sleep(300).await;
+    let gb = d.read(|w, cx| w.viewport.read(cx).gizmo_bounds());
+    d.check("nav: the gizmo sits in the top right of the viewport", gb.size.width.as_f32() > 50. && gb.right() <= area.right() && gb.top() > area.top(), format!("{gb:?}"));
+    d.shot("97-nav-gizmo").await;
+    let ball = |d: &Drv, axis: usize, pos: bool| {
+        d.read(|w, cx| w.viewport.read(cx).gizmo_probe().into_iter().find(|(b, _)| b.axis == axis && b.positive == pos).map(|(_, at)| at))
+    };
+    let zp = ball(d, 2, true).unwrap_or((0., 0.));
+    d.click(zp).await;
+    settle(d).await;
+    let k = cam(d);
+    d.check("nav: clicking the Z ball snaps to the Top view", super::super::viewport::nav::axis_view(&k) == Some(V::Top) && k.ortho, format!("{:?}", super::super::viewport::nav::axis_view(&k)));
+    let zp = ball(d, 2, true).unwrap_or((0., 0.));
+    d.click(zp).await;
+    settle(d).await;
+    let k = cam(d);
+    d.check("nav: clicking it again goes to the opposite (Bottom)", super::super::viewport::nav::axis_view(&k) == Some(V::Bottom), format!("{:?}", super::super::viewport::nav::axis_view(&k)));
+    let xp = ball(d, 0, true).unwrap_or((0., 0.));
+    d.click(xp).await;
+    settle(d).await;
+    let k = cam(d);
+    d.check("nav: clicking the X ball snaps to the Right view", super::super::viewport::nav::axis_view(&k) == Some(V::Right), format!("{:?}", super::super::viewport::nav::axis_view(&k)));
+    d.shot("99-nav-ortho-right").await;
+    let ym = ball(d, 1, false).unwrap_or((0., 0.));
+    d.click(ym).await;
+    settle(d).await;
+    let k = cam(d);
+    d.check("nav: clicking the -Y ball snaps to the Front view", super::super::viewport::nav::axis_view(&k) == Some(V::Front), format!("{:?}", super::super::viewport::nav::axis_view(&k)));
+    let g = centre(gb);
+    d.drag((g.0 - 20., g.1 + 25.), (g.0 + 30., g.1 + 10.), 8, MouseButton::Left, NONE).await;
+    let kg = cam(d);
+    d.check("nav: dragging the gizmo orbits and returns to perspective", (kg.yaw - k.yaw).abs() > 0.2 && !kg.ortho, format!("yaw {:.2} -> {:.2}", k.yaw, kg.yaw));
+
+    // ---- the existing view buttons share the code ----
+    d.click((1190., TB_Y)).await; // Front
+    settle(d).await;
+    let k = cam(d);
+    d.check("nav: the Front button is the same orthographic Front view", super::super::viewport::nav::axis_view(&k) == Some(V::Front) && k.ortho, format!("ortho={}", k.ortho));
+    d.click((1145., TB_Y)).await; // Iso
+    settle(d).await;
+    d.check("nav: the Iso button is perspective", !cam(d).ortho, "");
+
+    // ---- sketch canvas ----
+    let src = "unit mm\nparam w = 40 [10..100] \"Width\"\npart \"pin\" = cyl(d = 4, h = 4)\n".to_string();
+    d.act(move |w, _, cx| w.open_example(src, cx));
+    d.idle().await;
+    d.sleep(400).await;
+    d.act(|w, win, cx| {
+        w.open_dialog(super::tools::DialogKind::NewSketch, win, cx);
+        if let Some(dl) = w.tools.dialog.as_mut() {
+            dl.plane = 0;
+        }
+    });
+    d.act(|w, _, cx| w.submit_dialog(cx));
+    d.idle().await;
+    let in_mode = d.until(8_000, |w, _| w.tools.sketch.is_some()).await;
+    d.check("nav: sketch mode opens for the canvas checks", in_mode, "");
+    d.sleep(500).await;
+    let (v0, b0, _) = d.read(|w, cx| w.sketch_ed.read(cx).probe());
+    let sc = (b0.origin.x.as_f32() + b0.size.width.as_f32() * 0.5, b0.origin.y.as_f32() + b0.size.height.as_f32() * 0.5);
+    d.drag(sc, (sc.0 + 70., sc.1 + 30.), 8, MouseButton::Middle, NONE).await;
+    let (v1, ..) = d.read(|w, cx| w.sketch_ed.read(cx).probe());
+    d.check("nav: sketch middle-drag pans", v1.center[0] < v0.center[0] - 0.1 && v1.center[1] > v0.center[1] + 0.1, format!("{:?} -> {:?}", v0.center, v1.center));
+    let at = (sc.0 + 100., sc.1 - 60.);
+    let local = [at.0 as f64 - b0.origin.x.as_f32() as f64, at.1 as f64 - b0.origin.y.as_f32() as f64];
+    let w_before = v1.to_world(local);
+    d.scroll(at, ScrollDelta::Lines(point(0., 3.)), NONE);
+    d.sleep(150).await;
+    let (v2, ..) = d.read(|w, cx| w.sketch_ed.read(cx).probe());
+    let w_after = v2.to_world(local);
+    d.check("nav: sketch wheel zooms toward the cursor", v2.scale > v1.scale * 1.2 && (w_before[0] - w_after[0]).abs() < 1e-6 && (w_before[1] - w_after[1]).abs() < 1e-6, format!("scale {:.2} -> {:.2}", v1.scale, v2.scale));
+    d.key("home").await;
+    let (v3, ..) = d.read(|w, cx| w.sketch_ed.read(cx).probe());
+    d.check("nav: sketch Home refits the view", (v3.scale - v2.scale).abs() > 1e-6 || (v3.center != v2.center), format!("scale {:.2} centre {:?}", v3.scale, v3.center));
+    d.shot("96-nav-sketch").await;
+    d.act(|w, _, cx| w.exit_sketch(cx));
 }
 
 /// Where the slider-crank piston sits (z, model units) at crank angle `theta` (radians) relative

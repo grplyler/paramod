@@ -259,6 +259,16 @@ live and export to PDF or SVG; the chat edits the model through the same tools y
 
 ![Drawings tab and chat in the app](docs/screenshots/app-drawings-chat.png)
 
+### Navigating the 3D view
+
+Blender style (Z up, turntable orbit): middle-drag orbits, Shift+middle-drag pans, Ctrl+middle-drag
+and the wheel zoom toward the cursor, Alt+left-drag orbits. On a trackpad, two-finger scroll orbits,
+Shift+scroll pans, pinch and Ctrl+scroll zoom. Click a part to select it; dragging on empty space
+orbits too. With the viewport focused: 1/3/7 are Front/Right/Top (Ctrl for the opposite side), 5
+toggles perspective and orthographic, 2/4/6/8 orbit in 15 degree steps, `.` frames the selection and
+Home frames everything. The axis gizmo at the top right snaps to a view when you click a ball and
+orbits when you drag it. All bindings: [docs/navigation.md](docs/navigation.md).
+
 ## MCP: use it from Claude Code
 
 While the app runs it serves MCP over HTTP; the status bar shows the URL (normally port 7878).

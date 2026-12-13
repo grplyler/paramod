@@ -7,9 +7,10 @@
 #![allow(dead_code)]
 use futures::StreamExt;
 use gpui::{
-    Bounds, Context, Corners, Entity, EventEmitter, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PinchEvent, Pixels, Point, RenderImage, ScrollDelta, ScrollEvent, SharedString,
-    Task, Window, canvas, div, prelude::*, px, rgba,
+    App, Bounds, Context, Corners, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, PinchEvent, Pixels,
+    Point, RenderImage, ScrollDelta, ScrollEvent, SharedString, Task, Window, canvas, div,
+    point, prelude::*, px, rgba,
 };
 use pm_core::glam::{Mat4, Vec3};
 use pm_core::{Aabb, PartMesh};
@@ -17,10 +18,14 @@ use pm_render::{Backdrop, Camera, Frame, RenderOptions, Renderer, SectionPlane, 
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use crate::editor::{EditorEvent, EditorOpts, TextEditor};
 use crate::theme::Theme;
+
+pub mod nav;
+use nav::Ball;
 
 /// Events the viewport sends to the workspace.
 #[derive(Clone, Debug)]
@@ -202,6 +207,10 @@ fn render_thread(rx: Receiver<Cmd>, tx: futures::channel::mpsc::UnboundedSender<
 enum DragKind {
     Orbit,
     Pan,
+    /// Ctrl+middle-drag: zoom about the view centre.
+    Zoom,
+    /// Dragging the navigation gizmo: orbit, or a click on a ball when it did not move.
+    Gizmo,
 }
 
 struct Drag {
@@ -209,7 +218,23 @@ struct Drag {
     last: Point<Pixels>,
     /// Total travelled distance, to tell a click from a drag.
     moved: f32,
+    /// What orbiting turns about (selection or model centre), fixed for the whole drag.
+    pivot: Vec3,
 }
+
+/// A view change in progress (camera drives from `from` to `to`).
+#[derive(Clone, Copy)]
+struct Anim {
+    from: Camera,
+    to: Camera,
+    start: Instant,
+}
+
+/// Gizmo geometry in pixels, top right under the view buttons.
+const GIZMO: f32 = 96.0;
+const GIZMO_TOP: f32 = 38.0;
+const GIZMO_RIGHT: f32 = 8.0;
+const GIZMO_R: f32 = 30.0;
 
 pub struct Viewport {
     meshes: Arc<Vec<PartMesh>>,
@@ -232,6 +257,12 @@ pub struct Viewport {
     /// Laid-out bounds of the paint area (written during prepaint).
     area: Rc<Cell<Bounds<Pixels>>>,
     drag: Option<Drag>,
+    focus: FocusHandle,
+    anim: Option<Anim>,
+    /// The projection went orthographic because of an axis view; orbiting returns to perspective.
+    auto_ortho: bool,
+    /// Laid-out bounds of the navigation gizmo (self-test).
+    gizmo_bounds: Rc<Cell<Bounds<Pixels>>>,
     last_hover_px: Option<(u32, u32)>,
 
     /// Bumped when the part transforms change, so the render request key changes.
@@ -248,6 +279,12 @@ pub struct Viewport {
 }
 
 impl EventEmitter<ViewportEvent> for Viewport {}
+
+impl Focusable for Viewport {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
 
 fn union_bounds(meshes: &[PartMesh]) -> Option<Aabb> {
     let mut out: Option<Aabb> = None;
@@ -325,6 +362,10 @@ impl Viewport {
             mesh_gen: 0,
             area: Rc::new(Cell::new(Bounds::default())),
             drag: None,
+            focus: cx.focus_handle(),
+            anim: None,
+            auto_ortho: false,
+            gizmo_bounds: Rc::new(Cell::new(Bounds::default())),
             last_hover_px: None,
             xform_gen: 0,
             xforms: Arc::new(vec![]),
@@ -350,6 +391,7 @@ impl Viewport {
         self.bounds = union_bounds(&meshes);
         if was_empty {
             if let Some(b) = self.bounds {
+                self.anim = None;
                 self.camera.fit(b);
             }
         }
@@ -471,25 +513,234 @@ impl Viewport {
     pub fn selected(&self) -> Option<usize> {
         self.selected
     }
-    /// Jump to a standard view and frame the model.
+    /// Jump to a standard view and frame the model (the view buttons).
     pub fn set_preset(&mut self, preset: ViewPreset, cx: &mut Context<Self>) {
         self.preset = preset;
-        self.camera = Camera::preset(preset, self.bounds.unwrap_or(UNIT_BOUNDS));
-        self.camera.ortho = self.display.ortho;
-        cx.notify();
+        let bounds = self.bounds.unwrap_or(UNIT_BOUNDS);
+        let mut goal = Camera::preset(preset, bounds);
+        goal.ortho = if preset == ViewPreset::Iso { self.display.ortho && !self.auto_ortho } else { true };
+        self.go(goal, cx);
+    }
+    /// Look from an axis view keeping the pivot and zoom (the numpad keys and the gizmo).
+    pub fn snap_view(&mut self, preset: ViewPreset, cx: &mut Context<Self>) {
+        self.preset = preset;
+        let goal = nav::snap_view(&self.goal_camera(), preset);
+        self.go(goal, cx);
     }
     /// Frame the whole model.
     pub fn fit(&mut self, cx: &mut Context<Self>) {
-        self.camera.fit(self.bounds.unwrap_or(UNIT_BOUNDS));
-        cx.notify();
+        let b = self.bounds.unwrap_or(UNIT_BOUNDS);
+        let goal = nav::frame(&self.goal_camera(), b);
+        self.go(goal, cx);
+    }
+    /// Frame the selected part, or the whole model when nothing is selected.
+    pub fn frame_selected(&mut self, cx: &mut Context<Self>) {
+        let b = self.selected_bounds().or(self.bounds).unwrap_or(UNIT_BOUNDS);
+        let goal = nav::frame(&self.goal_camera(), b);
+        self.go(goal, cx);
     }
     pub fn display(&self) -> DisplayOptions {
         self.display
     }
     pub fn set_display(&mut self, d: DisplayOptions, cx: &mut Context<Self>) {
         self.display = d;
+        self.auto_ortho = false;
         self.camera.ortho = d.ortho;
+        if let Some(a) = self.anim.as_mut() {
+            a.to.ortho = d.ortho;
+        }
         cx.notify();
+    }
+    /// Put keyboard focus in the section offset field (self-test).
+    pub fn focus_section_field(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let h = self.section_field.read(cx).focus_handle(cx);
+        window.focus(&h, cx);
+    }
+    /// Where the camera is heading (the camera itself when no transition runs).
+    pub fn goal_camera(&self) -> Camera {
+        self.anim.map(|a| a.to).unwrap_or(self.camera)
+    }
+    /// A view transition is still running.
+    pub fn animating(&self) -> bool {
+        self.anim.is_some()
+    }
+    /// Laid-out bounds of the navigation gizmo (self-test).
+    pub fn gizmo_bounds(&self) -> Bounds<Pixels> {
+        self.gizmo_bounds.get()
+    }
+    /// The gizmo balls for the current camera, with window positions of their centres.
+    pub fn gizmo_probe(&self) -> Vec<(Ball, (f32, f32))> {
+        let b = self.gizmo_bounds.get();
+        let (cx0, cy0) = (b.origin.x.as_f32() + b.size.width.as_f32() * 0.5, b.origin.y.as_f32() + b.size.height.as_f32() * 0.5);
+        nav::gizmo_balls(&self.camera).into_iter().map(|k| (k, (cx0 + k.x * GIZMO_R, cy0 - k.y * GIZMO_R))).collect()
+    }
+
+    // ---- camera control ----------------------------------------------------------------------
+
+    /// Head for `goal` with a short transition; the projection follows the goal's right away in
+    /// the toolbar (and `auto_ortho` remembers an axis view switched it on).
+    fn go(&mut self, goal: Camera, cx: &mut Context<Self>) {
+        if goal.ortho && !self.goal_camera().ortho {
+            self.auto_ortho = true;
+        }
+        if !goal.ortho {
+            self.auto_ortho = false;
+        }
+        self.display.ortho = goal.ortho;
+        self.anim = Some(Anim { from: self.camera, to: goal, start: Instant::now() });
+        cx.notify();
+    }
+
+    /// Direct camera change from the user (drag, scroll, key): cancels any transition.
+    fn set_camera(&mut self, c: Camera, cx: &mut Context<Self>) {
+        self.anim = None;
+        self.camera = c;
+        cx.notify();
+    }
+
+    /// Orbiting leaves an axis view's automatic orthographic projection, as in Blender.
+    fn leave_auto_ortho(&mut self) {
+        if self.auto_ortho {
+            self.auto_ortho = false;
+            self.camera.ortho = false;
+            self.display.ortho = false;
+        }
+    }
+
+    /// The camera to start a user gesture from: a running transition is dropped and its
+    /// projection kept.
+    fn user_cam(&mut self) -> Camera {
+        if let Some(a) = self.anim.take() {
+            self.camera.ortho = a.to.ortho;
+        }
+        self.camera
+    }
+
+    fn orbit(&mut self, pivot: Vec3, dyaw: f32, dpitch: f32, cx: &mut Context<Self>) {
+        self.user_cam();
+        self.leave_auto_ortho();
+        let c = nav::orbit_about(&self.camera, pivot, dyaw, dpitch);
+        self.set_camera(c, cx);
+    }
+
+    /// Bounds of the selected part (with its playback transform), if any.
+    fn selected_bounds(&self) -> Option<Aabb> {
+        let sel = self.selected?;
+        let m = self.meshes.iter().find(|m| m.part == sel)?;
+        let b = m.mesh.aabb()?;
+        Some(nav::transformed_bounds(b, self.part_transform(sel)))
+    }
+
+    /// What orbits turn about: the selection when there is one, else the model centre.
+    fn pivot(&self) -> Vec3 {
+        self.selected_bounds().or(self.bounds).map(nav::centre).unwrap_or(self.camera.target)
+    }
+
+    /// Cursor position as x right / y up in -1..1 over the viewport, and its aspect ratio.
+    fn ndc(&self, pos: Point<Pixels>) -> ((f32, f32), f32) {
+        let b = self.area.get();
+        let (w, h) = (b.size.width.as_f32().max(1.0), b.size.height.as_f32().max(1.0));
+        let x = (pos.x - b.origin.x).as_f32() / w * 2.0 - 1.0;
+        let y = 1.0 - (pos.y - b.origin.y).as_f32() / h * 2.0;
+        ((x.clamp(-1.0, 1.0), y.clamp(-1.0, 1.0)), w / h)
+    }
+
+    fn zoom_cursor(&mut self, pos: Point<Pixels>, factor: f32, cx: &mut Context<Self>) {
+        let (ndc, aspect) = self.ndc(pos);
+        let c = nav::zoom_at(&self.user_cam(), ndc, factor, aspect);
+        self.set_camera(c, cx);
+    }
+
+    fn pan_px(&mut self, dx: f32, dy: f32, cx: &mut Context<Self>) {
+        let c = nav::pan_px(&self.user_cam(), dx, dy, self.area_height());
+        self.set_camera(c, cx);
+    }
+
+    /// Blender's numpad (and number row) keys. Returns false for keys that are not ours.
+    fn nav_key(&mut self, key: &str, ctrl: bool, cx: &mut Context<Self>) -> bool {
+        use ViewPreset::*;
+        match (key, ctrl) {
+            ("1", false) => self.snap_view(Front, cx),
+            ("1", true) => self.snap_view(Back, cx),
+            ("3", false) => self.snap_view(Right, cx),
+            ("3", true) => self.snap_view(Left, cx),
+            ("7", false) => self.snap_view(Top, cx),
+            ("7", true) => self.snap_view(Bottom, cx),
+            ("9", false) => {
+                let goal = nav::opposite(&self.goal_camera());
+                self.go(Camera { ortho: self.goal_camera().ortho, ..goal }, cx);
+            }
+            ("5", false) => {
+                let mut d = self.display;
+                d.ortho = !self.goal_camera().ortho;
+                self.set_display(d, cx);
+            }
+            ("4" | "6" | "8" | "2", false) => {
+                let (dy, dp) = match key {
+                    "4" => (nav::ORBIT_STEP, 0.0),
+                    "6" => (-nav::ORBIT_STEP, 0.0),
+                    "8" => (0.0, -nav::ORBIT_STEP),
+                    _ => (0.0, nav::ORBIT_STEP),
+                };
+                self.camera = self.goal_camera();
+                self.anim = None;
+                self.orbit(self.pivot(), dy, dp, cx);
+            }
+            ("4" | "6" | "8" | "2", true) => {
+                let (r, u) = match key {
+                    "4" => (-0.1, 0.0),
+                    "6" => (0.1, 0.0),
+                    "8" => (0.0, 0.1),
+                    _ => (0.0, -0.1),
+                };
+                let c = nav::pan_steps(&self.goal_camera(), r, u);
+                self.set_camera(c, cx);
+            }
+            ("+" | "=" | "plus", _) => {
+                let c = nav::zoom_centre(&self.goal_camera(), 0.8);
+                self.set_camera(c, cx);
+            }
+            ("-" | "minus", _) => {
+                let c = nav::zoom_centre(&self.goal_camera(), 1.25);
+                self.set_camera(c, cx);
+            }
+            (".", false) => self.frame_selected(cx),
+            ("home", false) => self.fit(cx),
+            _ => return false,
+        }
+        true
+    }
+
+    fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // Only when the viewport itself has focus: a text field inside it (the section offset)
+        // or elsewhere keeps its own digits.
+        if !self.focus.is_focused(window) {
+            return;
+        }
+        let m = e.keystroke.modifiers;
+        if m.platform || m.alt || m.function {
+            return;
+        }
+        let key = e.keystroke.key.as_str();
+        if m.shift && key != "=" && key != "+" {
+            return;
+        }
+        if self.nav_key(key, m.control, cx) {
+            cx.stop_propagation();
+        }
+    }
+
+    /// Advance a running transition to `now`; true while one is still running.
+    fn step_anim(&mut self) -> bool {
+        let Some(a) = self.anim else { return false };
+        let t = a.start.elapsed().as_secs_f32() / nav::TRANSITION;
+        if t >= 1.0 {
+            self.camera = a.to;
+            self.anim = None;
+            return false;
+        }
+        self.camera = nav::lerp(&a.from, &a.to, nav::ease(t));
+        true
     }
 
     // ---- internals ---------------------------------------------------------------------------
@@ -579,18 +830,31 @@ impl Viewport {
         self.area.get().size.height.as_f32().max(1.0)
     }
 
-    fn mouse_down(&mut self, e: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        let m = e.modifiers;
+        // Blender: middle orbits, Shift pans, Ctrl zooms. Alt+left stands in for the middle
+        // button. Extras: plain left-drag orbits, Shift+left and right-drag pan.
         let kind = match e.button {
-            MouseButton::Left if e.modifiers.shift || e.modifiers.alt => DragKind::Pan,
+            MouseButton::Middle | MouseButton::Left if m.alt || e.button == MouseButton::Middle => {
+                if m.control {
+                    DragKind::Zoom
+                } else if m.shift {
+                    DragKind::Pan
+                } else {
+                    DragKind::Orbit
+                }
+            }
+            MouseButton::Left if m.shift => DragKind::Pan,
             MouseButton::Left => DragKind::Orbit,
-            MouseButton::Middle | MouseButton::Right => DragKind::Pan,
+            MouseButton::Right => DragKind::Pan,
             _ => return,
         };
-        self.drag = Some(Drag {
-            kind,
-            last: e.position,
-            moved: 0.0,
-        });
+        self.start_drag(kind, e.position, cx);
+    }
+
+    fn start_drag(&mut self, kind: DragKind, at: Point<Pixels>, cx: &mut Context<Self>) {
+        self.drag = Some(Drag { kind, last: at, moved: 0.0, pivot: self.pivot() });
         // Interrupt hover highlight while dragging.
         if self.hovered.take().is_some() {
             cx.emit(ViewportEvent::Hovered(None));
@@ -618,15 +882,20 @@ impl Viewport {
             );
             d.last = e.position;
             d.moved += dx.abs() + dy.abs();
-            let kind = d.kind;
+            let (kind, pivot, moved) = (d.kind, d.pivot, d.moved);
             match kind {
-                DragKind::Orbit => self.camera.orbit(dx * 0.008, dy * 0.008),
-                DragKind::Pan => {
-                    let h = self.area_height();
-                    self.camera.pan(dx / h, dy / h);
+                DragKind::Orbit => self.orbit(pivot, -dx * nav::ORBIT_PX, dy * nav::ORBIT_PX, cx),
+                DragKind::Gizmo if moved >= 4.0 => {
+                    self.orbit(pivot, -dx * nav::ORBIT_PX, dy * nav::ORBIT_PX, cx)
+                }
+                DragKind::Gizmo => {}
+                DragKind::Pan => self.pan_px(dx, dy, cx),
+                // Drag up zooms in, down zooms out.
+                DragKind::Zoom => {
+                    let c = nav::zoom_centre(&self.user_cam(), (dy * 0.01).exp());
+                    self.set_camera(c, cx);
                 }
             }
-            cx.notify();
         } else if e.pressed_button.is_none() {
             if let Some(p) = self.frame_pixel(e.position) {
                 if self.last_hover_px != Some(p) {
@@ -641,43 +910,74 @@ impl Viewport {
         }
     }
 
-    fn mouse_up(&mut self, e: &MouseUpEvent, _: &mut Window, _cx: &mut Context<Self>) {
+    fn mouse_up(&mut self, e: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.section_drag = false;
         let Some(d) = self.drag.take() else { return };
-        if e.button == MouseButton::Left && d.moved < 4.0 {
-            if let Some((x, y)) = self.frame_pixel(e.position) {
-                let _ = self.tx.send(Cmd::Pick {
-                    x,
-                    y,
-                    kind: PickKind::Click,
-                });
+        if d.moved >= 4.0 {
+            return;
+        }
+        match d.kind {
+            DragKind::Gizmo => self.gizmo_click(e.position, cx),
+            _ if e.button == MouseButton::Left => {
+                if let Some((x, y)) = self.frame_pixel(e.position) {
+                    let _ = self.tx.send(Cmd::Pick {
+                        x,
+                        y,
+                        kind: PickKind::Click,
+                    });
+                }
             }
+            _ => {}
         }
     }
 
-    fn scroll(&mut self, e: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+    /// A click on the gizmo: snap to the ball under the cursor (front balls win).
+    fn gizmo_click(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let (x, y) = (at.x.as_f32(), at.y.as_f32());
+        let hit = self
+            .gizmo_probe()
+            .into_iter()
+            .rev()
+            .find(|(b, (bx, by))| {
+                let r = if b.positive { 9.5 } else { 7.5 };
+                (x - bx).powi(2) + (y - by).powi(2) <= r * r
+            });
+        if let Some((ball, _)) = hit {
+            let v = nav::gizmo_target(&self.goal_camera(), &ball);
+            self.snap_view(v, cx);
+        }
+    }
+
+    fn scroll(&mut self, e: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let m = e.modifiers;
         match e.delta {
-            // Trackpad (precise): two-finger scroll orbits, shift pans, ctrl/cmd zooms.
+            // Trackpad (precise): two-finger scroll orbits, Shift pans, Ctrl/Cmd zooms.
             ScrollDelta::Pixels(p) => {
                 let (dx, dy) = (p.x.as_f32(), p.y.as_f32());
-                if e.modifiers.control || e.modifiers.platform {
-                    self.camera.zoom((-dy * 0.005).exp());
-                } else if e.modifiers.shift || e.modifiers.alt {
-                    let h = self.area_height();
-                    self.camera.pan(dx / h, dy / h);
+                if m.control || m.platform {
+                    self.zoom_cursor(e.position, (-dy * 0.005).exp(), cx);
+                } else if m.shift || m.alt {
+                    self.pan_px(dx, dy, cx);
                 } else {
-                    self.camera.orbit(-dx * 0.006, -dy * 0.006);
+                    self.orbit(self.pivot(), dx * 0.006, -dy * 0.006, cx);
                 }
             }
-            // Mouse wheel notches zoom.
-            ScrollDelta::Lines(l) => self.camera.zoom((-l.y * 0.12).exp()),
+            // Mouse wheel: zoom toward the cursor; Ctrl pans sideways and Shift up and down.
+            ScrollDelta::Lines(l) => {
+                if m.control {
+                    self.pan_px(l.y * 40.0, 0.0, cx);
+                } else if m.shift {
+                    self.pan_px(0.0, l.y * 40.0, cx);
+                } else {
+                    self.zoom_cursor(e.position, (-l.y * 0.12).exp(), cx);
+                }
+            }
         }
-        cx.notify();
+        let _ = window;
     }
 
     fn pinch(&mut self, e: &PinchEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.camera.zoom((-e.delta).exp());
-        cx.notify();
+        self.zoom_cursor(e.position, (-e.delta).exp(), cx);
     }
 
     // ---- overlay widgets ---------------------------------------------------------------------
@@ -723,6 +1023,86 @@ impl Viewport {
             .on_scroll(|_, _, cx| cx.stop_propagation())
     }
 
+    /// The navigation gizmo: axis balls that follow the camera. Click a ball to look along that
+    /// axis (again for the opposite side), drag anywhere on it to orbit.
+    fn gizmo_element(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let balls = nav::gizmo_balls(&self.camera);
+        let c = GIZMO * 0.5;
+        let bounds = self.gizmo_bounds.clone();
+        let centre_pts: Vec<(f32, f32, bool)> =
+            balls.iter().filter(|b| b.positive).map(|b| (b.x, b.y, b.depth >= 0.0)).collect();
+        let lines = canvas(
+            move |b, _, _| {
+                bounds.set(b);
+                b
+            },
+            move |_, b, window, _| {
+                let mid = point(b.origin.x + b.size.width * 0.5, b.origin.y + b.size.height * 0.5);
+                for (x, y, _) in &centre_pts {
+                    let mut pb = PathBuilder::stroke(px(1.5));
+                    pb.move_to(mid);
+                    pb.line_to(point(mid.x + px(x * GIZMO_R), mid.y - px(y * GIZMO_R)));
+                    if let Ok(path) = pb.build() {
+                        window.paint_path(path, rgba(0xc8ccd466));
+                    }
+                }
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
+        let mut g = div()
+            .id("vp-gizmo")
+            .relative()
+            .w(px(GIZMO))
+            .h(px(GIZMO))
+            .rounded_full()
+            .bg(rgba(0x22262c55))
+            .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|v, e: &MouseDownEvent, window, cx| {
+                    window.focus(&v.focus, cx);
+                    v.start_drag(DragKind::Gizmo, e.position, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .child(lines);
+        for b in balls {
+            let (hue, label) = match b.axis {
+                0 => (0xe5484du32, "X"),
+                1 => (0x7dc83a, "Y"),
+                _ => (0x3b82f6, "Z"),
+            };
+            let r = if b.positive { 9.0 } else { 6.5 };
+            let behind = b.depth < -0.2;
+            let mut d = div()
+                .id(format!("vp-ball-{label}{}", if b.positive { '+' } else { '-' }))
+                .absolute()
+                .left(px(c + b.x * GIZMO_R - r))
+                .top(px(c - b.y * GIZMO_R - r))
+                .w(px(2.0 * r))
+                .h(px(2.0 * r))
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .border_1()
+                .text_size(px(10.))
+                .hover(|s| s.border_color(rgba(0xffffffff)));
+            if b.positive {
+                d = d.bg(rgba((hue << 8) | if behind { 0xaa } else { 0xff })).border_color(rgba((hue << 8) | 0xff)).text_color(rgba(0x14161aff)).child(label);
+            } else {
+                d = d.bg(rgba((hue << 8) | if behind { 0x30 } else { 0x66 })).border_color(rgba((hue << 8) | 0xaa));
+            }
+            g = g.child(d);
+        }
+        g
+    }
+
     fn toggle_display(&mut self, f: impl FnOnce(&mut DisplayOptions), cx: &mut Context<Self>) {
         let mut d = self.display;
         f(&mut d);
@@ -732,6 +1112,14 @@ impl Viewport {
 
 impl Render for Viewport {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(a) = self.anim {
+            if cx.reduce_motion() {
+                self.camera = a.to;
+                self.anim = None;
+            } else if self.step_anim() {
+                window.request_animation_frame();
+            }
+        }
         self.request_if_needed(window);
 
         let id = cx.entity_id();
@@ -894,6 +1282,8 @@ impl Render for Viewport {
                 })));
         }
 
+        let gizmo = self.gizmo_element(cx);
+
         let note = if let Some(e) = &self.failed {
             Some(format!("3D view unavailable: {e}"))
         } else if self.image.is_none() {
@@ -904,6 +1294,9 @@ impl Render for Viewport {
 
         div()
             .id("viewport")
+            .key_context("Viewport")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key_down))
             .relative()
             .size_full()
             .overflow_hidden()
@@ -947,6 +1340,7 @@ impl Render for Viewport {
             })
             .child(div().absolute().top(px(8.)).left(px(8.)).child(toggles))
             .child(div().absolute().top(px(8.)).right(px(8.)).child(views))
+            .child(div().absolute().top(px(GIZMO_TOP)).right(px(GIZMO_RIGHT)).child(gizmo))
             .child(div().absolute().bottom(px(8.)).left(px(8.)).child(section))
     }
 }
