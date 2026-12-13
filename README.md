@@ -9,14 +9,14 @@ and gets a slider. Solids, constraint-solved sketches and drawing sheets all com
 file. The app shows it shaded in 3D next to the code, and a chat agent (or any MCP client, such as
 Claude Code) edits the same file, renders it and reads the drawing sheets to check its own work.
 
-# Why not just Blender?
+## Why not just Blender?
 
 Blender is great for maximum visual fidelity and features, but Paramod gives you MUCH faster iteration speed, 
 much lower token usage, and instant parameterized adjustment without to make another chat/tool call.
 
 PLUS you get automatic mechanical/engineering drawings that update automatically with your model.
 
-# Why not Sculta?
+## Why not Sculta?
 
 Sculta was a key inspiration inspiration for this, but whereas sculta is for generalized mesh modeling, Paramod focus 
 on cad style parametric modeling.
@@ -24,7 +24,7 @@ on cad style parametric modeling.
 ## Whats been done?
 
 
-## Paramod is still in a beta/play-around state.
+### Paramod is still in a beta/play-around state.
 
 - [x] Core functional language based/b-rep modeling engine
 - [x] High-speed SDF-based mesh generator
@@ -35,7 +35,7 @@ on cad style parametric modeling.
 - [x] Automatic Drawing generation
 - [x] Basic Mechanical motion studies and simulations
 
-## What still needs to be done
+### What still needs to be done
 
 - [ ] Human manual editing features (right now its limited to mostly viewing)
 - [ ] Custom dimensions in the drawing
