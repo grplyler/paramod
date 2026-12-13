@@ -1,6 +1,17 @@
 //! Kinematic mechanism solver: exact joint constraints, closed loops, drivers. CONTRACT (T32):
 //! signatures fixed, bodies owned by the motion thread. Spec: docs/motion.md.
+//!
+//! Unknowns are the rigid-body poses of every moving body (see `model`); joints, couplings and
+//! drivers are residual rows with analytic Jacobians, solved by Levenberg-Marquardt on block-sparse
+//! normal equations (`sparse`). Each frame starts from the one before and large driver moves are
+//! substepped, so the solution stays on the branch it started on.
 use pm_core::{MassProps, Mechanism, MotionFrame, MotionStudy};
+
+mod dynamics;
+mod model;
+mod sparse;
+#[cfg(test)]
+mod tests;
 
 #[derive(Debug, thiserror::Error)]
 pub enum MotionError {
@@ -15,26 +26,49 @@ pub enum MotionError {
 /// Degrees of freedom left after joints and couplings (from the constraint Jacobian's rank at the
 /// as-built pose). 1 for a single-crank engine.
 pub fn mobility(mech: &Mechanism) -> usize {
-    let _ = mech;
-    0
+    let Ok(m) = model::Model::new(mech) else { return 0 };
+    let st = m.identity_state();
+    let mut rows = Vec::new();
+    m.rows(&st, &vec![0.0; m.joints.len()], &[], &mut rows);
+    m.nvar * 6 - model::rank(&rows, m.nvar).min(m.nvar * 6)
 }
 
 /// Solve one position: `driven` fixes joint values (joint index, value); the rest follow. `guess`
 /// (usually the previous frame) keeps the solution on the same branch.
 pub fn solve(mech: &Mechanism, driven: &[(usize, f64)], guess: Option<&MotionFrame>) -> Result<MotionFrame, MotionError> {
-    let _ = (driven, guess);
-    Ok(MotionFrame { time: 0.0, bodies: vec![pm_core::glam::DAffine3::IDENTITY; mech.bodies.len()], joint_values: vec![0.0; mech.joints.len()], residual: 0.0 })
+    model::Model::new(mech)?.solve(driven, guess)
 }
 
 /// Every frame of a kinematic study, each solved from the one before.
 pub fn run(mech: &Mechanism, study: &MotionStudy) -> Result<Vec<MotionFrame>, MotionError> {
-    (0..study.frames()).map(|i| solve(mech, &[], None).map(|mut f| { f.time = i as f64 / study.fps.max(1e-9); f })).collect()
+    let m = model::Model::new(mech)?;
+    let n = study.frames();
+    let fps = study.fps.max(1e-9);
+    for d in &study.drivers {
+        if d.samples.is_empty() {
+            return Err(MotionError::BadIndex(format!("driver on joint {} has no samples", d.joint)));
+        }
+    }
+    let mut frames: Vec<MotionFrame> = Vec::with_capacity(n);
+    for i in 0..n {
+        let time = i as f64 / fps;
+        let driven: Vec<(usize, f64)> = study.drivers.iter().map(|d| (d.joint, d.samples[i.min(d.samples.len() - 1)])).collect();
+        let mut f = m.solve(&driven, frames.last()).map_err(|e| match e {
+            MotionError::Unreachable { residual, .. } => MotionError::Unreachable { time, residual },
+            e => e,
+        })?;
+        f.time = time;
+        frames.push(f);
+    }
+    Ok(frames)
 }
 
 /// Inverse dynamics on solved frames: the effort (N·m or N) each driver must supply per frame to
 /// produce that motion against inertia, gravity and the study's loads. Negative = the mechanism
 /// drives the driver (an engine making torque). `unit_m` = metres per model unit.
 pub fn driver_efforts(mech: &Mechanism, study: &MotionStudy, frames: &[MotionFrame], masses: &[MassProps], unit_m: f64) -> Vec<Vec<f64>> {
-    let _ = (mech, frames, masses, unit_m);
-    study.drivers.iter().map(|d| vec![0.0; d.samples.len()]).collect()
+    match model::Model::new(mech) {
+        Ok(m) => dynamics::efforts(&m, study, frames, masses, unit_m),
+        Err(_) => study.drivers.iter().map(|_| vec![0.0; frames.len()]).collect(),
+    }
 }
