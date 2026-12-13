@@ -7,9 +7,12 @@ use std::sync::{Arc, Mutex};
 
 mod export;
 mod mesher;
+mod motion;
 pub mod tools;
 
 pub use export::rasterize;
+pub use motion::{MotionResult, Pose, encode_gif, parse_section};
+pub use pm_render::SectionPlane;
 
 include!(concat!(env!("OUT_DIR"), "/examples.rs"));
 
@@ -96,6 +99,8 @@ pub struct Engine {
     /// Sheet for drawings without a `sheet` line (and the default drawing).
     default_sheet: pm_core::SheetSize,
     on_change: Option<Box<dyn Fn(u64) + Send + Sync>>,
+    /// Solved motion studies of the current revision.
+    motion_cache: Mutex<motion::MotionCache>,
 }
 
 impl Default for Engine {
@@ -106,7 +111,7 @@ impl Default for Engine {
 
 impl Engine {
     pub fn new() -> Self {
-        Self { source: String::new(), path: None, scene: Scene::default(), built_scene: Scene::default(), meshes: vec![], insts: vec![], cache: Default::default(), revision: 0, default_sheet: pm_core::SheetSize::default(), on_change: None }
+        Self { source: String::new(), path: None, scene: Scene::default(), built_scene: Scene::default(), meshes: vec![], insts: vec![], cache: Default::default(), revision: 0, default_sheet: pm_core::SheetSize::default(), on_change: None, motion_cache: Default::default() }
     }
     pub fn shared(self) -> SharedEngine {
         Arc::new(Mutex::new(self))
@@ -322,6 +327,9 @@ impl Engine {
     }
     /// Shaded PNG of the model from a preset view (own offscreen renderer).
     pub fn render_png(&self, view: ViewPreset, width: u32, height: u32) -> anyhow::Result<Vec<u8>> {
+        self.render_static(view, width, height, None)
+    }
+    fn render_static(&self, view: ViewPreset, width: u32, height: u32, section: Option<SectionPlane>) -> anyhow::Result<Vec<u8>> {
         let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
         for b in self.meshes.iter().filter_map(|m| m.mesh.aabb()) {
             for i in 0..3 {
@@ -333,7 +341,7 @@ impl Engine {
         let camera = pm_render::Camera::preset(view, pm_core::Aabb { min: lo, max: hi });
         let mut r = pm_render::Renderer::new()?;
         r.set_meshes(&self.meshes);
-        let opts = pm_render::RenderOptions { backdrop: pm_render::Backdrop::Light, ..Default::default() };
+        let opts = pm_render::RenderOptions { backdrop: pm_render::Backdrop::Light, section, ..Default::default() };
         pm_render::encode_png(&r.render(&camera, &opts, width.clamp(16, 4096), height.clamp(16, 4096)))
     }
 }

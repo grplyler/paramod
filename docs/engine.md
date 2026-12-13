@@ -39,6 +39,34 @@ overall size). Named after a component: that one definition at the origin. Named
 part: that part. Any other name (including the default sheet): everything, with a parts list when
 the model has assemblies.
 
+## Motion and section
+
+Wiring for docs/motion.md and docs/section.md lives in `pm-engine/src/motion.rs`. Mechanisms come
+from the last good build (`Engine::mechanisms()`, `motions()`), so a source error never blanks a
+running motion. A body's parts follow it: `MotionResult::part_body` maps each `meshes()` entry to a
+body (None = ground) and `part_transforms(frame)` gives one `Mat4` per mesh, ready for
+`Renderer::set_part_transforms`; nothing is re-meshed.
+
+- `run_motion(study)` (empty = first) solves the study and caches it per `revision`. Kinematic
+  studies use `pm_motion::run` plus `driver_efforts`; dynamic ones `pm_sim::simulate`. Mass
+  properties (`mass_props`) come from mesh volume (signed-tetra integrals), the part's density
+  (`Scene::densities`) and the scene unit; a body with no closed volume gets a token 1 g mass and a
+  note in `MotionResult::notes`. For dynamic studies only parts under 4000 triangles collide.
+- `pose(mechanism, &[(joint, value)])` / `pose_from(.., guess)`: hand-posed mechanism (radians for
+  revolutes, model units for sliders) with per-part transforms; pass the previous frame as `guess`.
+- `render_png_at(view, w, h, motion: Option<(study, seconds)>, section: Option<SectionPlane>)`:
+  one PNG; the camera frames the whole motion, so successive times share one view.
+  `render_motion_frames` renders many frames with one renderer (about 5 ms a frame at 640x480);
+  `encode_gif` makes a looping GIF in-process.
+- `parse_section("x=12.5,flip,nocaps,hatch")`: offset in model units; the half-space beyond it
+  along the axis is hidden, `flip` hides the other side. `flip` is how to see the caps from the
+  front view of a cut at y.
+- `Engine::new` signature and all earlier methods are unchanged; everything above is additive.
+
+CLI: `pm motion <file> --out <dir> [--study n] [--frames N] [--gif] [--view v] [--size WxH]
+[--section s]` writes `<study>-NNNN.png` frames (and `<study>.gif`); `pm bench <file>` prints build,
+motion solve and render timings; `pm build --png --section x=12.5` cuts the PNG.
+
 ## Agent tools (`pm_engine::tools`)
 
 One registry, served unchanged by MCP and by the in-app chat. All arguments are a JSON object.
@@ -53,7 +81,9 @@ One registry, served unchanged by MCP and by the in-app chat. All arguments are 
 | `set_params` | `values` (object name to value) | Summary after rebuild |
 | `describe_model` | none | `Summary` JSON: unit, bounds, parts (path, def, backend, size, volume), drawings; with assemblies, the tree as indented text |
 | `list_sketches` | none | Every sketch as an editable `SketchDoc` JSON (plane, entities, constraints with expressions and values, solver result) |
-| `render_view` | `view?` (front..iso), `width?`, `height?` | PNG image of the shaded model |
+| `render_view` | `view?` (front..iso), `width?`, `height?`, `motion?` (study), `time?` (s), `section?` (`{axis, offset, flip?, caps?, hatch?}`) | PNG image of the shaded model, optionally posed at a motion time and cut by a section plane |
+| `list_mechanisms` | none | Per mechanism: ground, bodies and their parts, joints (kind, bodies, axis, limits), couplings, mobility, studies |
+| `run_motion` | `study?`, `joints?`, `rows?` | Solver time, worst residual, driver effort range, and a table of joint values over time (degrees / model units) |
 | `render_drawing` | `drawing?`, `sheet?`, `sheet_size?` | PNG image of a drawing sheet, so the agent can check it |
 | `export` | `format` (step, stl, pdf, svg, png), `path`, `drawing?`, `sheet_size?` | Paths written |
 | `list_examples` / `get_example` | none / `name` | Bundled example models from `examples/` |

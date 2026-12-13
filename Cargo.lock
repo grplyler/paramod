@@ -4063,6 +4063,7 @@ dependencies = [
  "pm-core",
  "pm-engine",
  "pm-mcp",
+ "pm-render",
 ]
 
 [[package]]
@@ -4090,14 +4091,17 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
+ "gif",
  "glam 0.34.3",
  "pm-brep",
  "pm-core",
  "pm-draft",
  "pm-lang",
+ "pm-motion",
  "pm-render",
  "pm-sdf",
  "pm-sheet",
+ "pm-sim",
  "pm-solve",
  "resvg",
  "serde",

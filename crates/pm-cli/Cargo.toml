@@ -8,6 +8,7 @@ license.workspace = true
 pm-core.workspace = true
 pm-engine.workspace = true
 pm-mcp.workspace = true
+pm-render.workspace = true
 anyhow.workspace = true
 
 [[bin]]
