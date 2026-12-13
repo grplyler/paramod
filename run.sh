@@ -27,6 +27,6 @@ if [[ "${1:-}" == "selftest" ]]; then
 fi
 
 if [[ $# -eq 0 ]]; then
-  set -- examples/bracket.pmod
+  set -- examples/door_hinge.pmod
 fi
 exec cargo run ${profile[@]+"${profile[@]}"} -p pm-app --bin paramod -- "$@"
