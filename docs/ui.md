@@ -28,22 +28,22 @@ whole window with no restart.
 | `border_strong` | control outlines | `#3a4049` | `#bcc2ca` |
 | `text` | primary text | `#e3e6ea` | `#1c2026` |
 | `text_muted` | labels, secondary text | `#9aa1ab` | `#5a626d` |
-| `text_faint` | hints, placeholders, units | `#7f8792` | `#69717c` |
+| `text_faint` | hints, placeholders, units | `#818994` | `#656d77` |
 | `accent` | selection marks, links, active tab, focus ring | `#5b9bff` | `#1f5fd6` |
 | `accent_fill` | primary button, slider fill, switch on | `#2f6feb` | `#2563d9` |
 | `on_accent` | text and icons on `accent_fill` | `#ffffff` | `#ffffff` |
 | `accent_soft` | selected row tint | accent at 18% | accent at 12% |
 | `selection` | text selection | accent at 30% | accent at 22% |
-| `error` | errors | `#f0655d` | `#c9362f` |
-| `warning` | warnings | `#d9a336` | `#96690a` |
-| `ok` | ready, success | `#46c05a` | `#1f8a3b` |
+| `error` | errors | `#f0655d` | `#c7362f` |
+| `warning` | warnings | `#d9a336` | `#8f640a` |
+| `ok` | ready, success | `#46c05a` | `#1a7a33` |
 | `info` | information | `#5b9bff` | `#1f5fd6` |
 | `scrim` | behind dialogs | black at 50% | `#1c2026` at 28% |
 | `overlay` | floating bars over the viewport | `bar` at 92% | `bar` at 92% |
 | `shadow` | menus, dialogs, floating bars | black at 45% | `#1c2026` at 16% |
 
 Syntax colours (code editor): keyword, number, string, comment, call, plain. Dark keeps the current
-set with comment raised to `#7f8792`; light is `#8839b8`, `#a05a12`, `#2f7d32`, `#69717c`,
+set with comment raised to `#818994`; light is `#8839b8`, `#a05a12`, `#2f7d32`, `#656d77`,
 `#1f5fd6`, `text`.
 
 Sketch canvas: background `well`; grid lines from `text` at 3% and 8% (every fifth); geometry
@@ -125,3 +125,31 @@ asset source and drawn with `svg()`.
 
 State changes only: 120 ms ease-out on hover fills and focus rings where gpui supports it, 180 ms
 for view transitions (already in place). Nothing animates on load.
+
+## Implementation notes (state at hand-off)
+
+All paths under `crates/pm-app/src/`. `theme.rs` holds both palettes and a contrast unit test;
+`widgets.rs` is the control vocabulary; `assets.rs` loads the vendored Lucide icons
+(`assets/icons/`, ISC licence); `probe.rs` lets the self-test click controls by name.
+
+- Widgets: `btn(id, label, Kind::{Outline,Ghost,Primary}, enabled)`, `button`, `ghost_button`,
+  `primary_button`, `menu_button(id, label, open)`, `icon_button(id, icon, tip)` (builder with
+  `.on`, `.enabled`, `.size`, `.on_click`), `segmented(id, &[Seg], active, on_select)`,
+  `toggle_pill`, `toggle`, `tabs`, `slider`, `splitter`, `row(id, selected)`,
+  `field_shell(focused, height)`, `section_header`, `hairline`, `chip`, `status_chip`,
+  `empty_note`, `scroll_list`, `menu`, `menu_item`, `menu_sep`, `popup`, `select`, `dialog`,
+  `icon(name)`, `tip(text)`, `ring` (focus-visible style). Constants `RADIUS`, `RADIUS_LG`,
+  `CONTROL_H` (24), `FIELD_H` (28).
+- gpui limits: an `svg` does not inherit text colour, so set `.text_color(..)` on `icon(..)`;
+  `.hover()` may be set once per element, so disabled state goes in at construction; there are no
+  colour transitions, so the 120 ms hover fade is not implemented.
+- Icons: add the SVG to `assets/icons/` with `stroke-width="2.25"` and list it in the `icons!`
+  macro in `assets.rs`. About half the vendored icons are unused; prune when the polish is done.
+- Probes: every widget that takes an id tags itself with it; tag anything else with
+  `use crate::widgets::ProbeExt;` and `.probe("name")`. In the self-test, `d.click_p("name").await`
+  clicks the tagged element's centre and `d.probe_pt("name")` returns it. Tags are valid for the
+  current frame only.
+- Self-test theme: `PM_SELFTEST_THEME=light|system|dark` (dark by default).
+- Not done yet: toolbar is 38 px (spec 36) and still has the duplicate view presets; section labels
+  have no letter-spacing; viewport pills, the section bar, sketch and motion controls still use
+  local styling; the chat tool chip stretches full width.

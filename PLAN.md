@@ -7,6 +7,36 @@ Goal: desktop app with side panel, 3D view, bottom drawer and chat; models are w
 language (compact, functional, AI-friendly), with user-tweakable params, good non-photoreal
 rendering, STEP export, MCP, and architectural/mechanical drawing sheets like ~/code/backdrop/drawings.
 
+## Hand-off (2026-12-13)
+All work is halted; no worker is running. `main` is pushed to the private remote `origin`.
+Checks at hand-off: `cargo build --workspace && cargo test --workspace` passes, 230 tests, 0 failed. The app self-test (`./run.sh selftest`, opens a window, several minutes) was NOT re-run
+after T45's last edits.
+
+Open threads, in order:
+1. **T45 theme-foundation** (todo, one step left): run `./run.sh selftest`, then
+   `PM_SELFTEST_THEME=light ./run.sh selftest`, then `RELEASE=1 PM_SELFTEST_ONLY=v8 ./run.sh selftest`;
+   fix failures by moving pixel clicks to probe names (see docs/ui.md "Implementation notes").
+   Unrun edits: the `controls` and `paramsui` sections now click by probe name. Last full run
+   before those edits: 172 passed, 9 failed (all pixel clicks, since moved to probes).
+2. **T46 polish-shell** and **T47 polish-canvas** (todo, may run side by side; both edit
+   `workspace/selftest.rs` and `widgets.rs`, so coordinate), then **T48 ui-qa**.
+3. **T28 examples-2** (blocked): `examples/{table,caster,sketch_plate}.pmod` pass `pm check` and
+   open in the app, but `pm build <file> --out out/T28` and a look at the renders and sheets was
+   never done (the command was denied to the worker and the user has not approved it). The Phase 6
+   gate waits on it.
+
+Known limits and follow-ups (not threads): valves are held shut in the V8 `spinup` study (drives
+cannot follow a joint value); a timed-out B-rep build leaves its thread running; truck booleans are
+partly non-repeatable; STEP output of placed instances changed size after T44 and was not opened in
+a CAD tool; navigation was tested with synthetic input only; only macOS has been run; the chat was
+never run against the live API; the screenshot gallery (docs/screenshots.html) shows the UI before
+T45.
+
+Where things are: specs in `docs/*.md` (lang, engine, motion, section, sketch-ui, navigation, ui,
+v8); run with `./run.sh`; `.hyper/` (git-ignored) holds the workers' log (`.hyper/log.md`) and check
+logs; worker rules referenced below are in `~/.claude/hyperdo/WORKER.md` and are optional for a
+different tool.
+
 ## Contracts
 - Workspace: `crates/pm-*`, one crate per thread. Toolchain pinned 1.100.0, edition 2024.
   Root `Cargo.toml` is lead-owned: private deps go in your own crate's `Cargo.toml`.
