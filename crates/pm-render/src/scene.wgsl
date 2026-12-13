@@ -1,8 +1,10 @@
 struct Part {
     color: vec4<f32>,
     params: vec4<f32>,  // roughness, metallic, specular scale, kind (0 plastic 1 matte 2 metal 3 glass 4 wood)
-    misc: vec4<f32>,    // id, highlight (0 none, 1 hover, 2 selected)
+    misc: vec4<f32>,    // id, highlight (0 none, 1 hover, 2 selected), 1 = never clipped, hatch direction (1 = flipped)
     size: vec4<f32>,    // part bounding sphere: centre xyz, radius
+    model: mat4x4<f32>, // per-part world transform (motion)
+    cap: vec4<f32>,     // cap quad extent in section-plane coords: u min, u max, v min, v max
 }
 @group(1) @binding(0) var<uniform> P: Part;
 @group(2) @binding(0) var shadow_tex: texture_depth_2d;
@@ -12,24 +14,66 @@ struct Part {
 
 const PI: f32 = 3.14159265;
 
+fn clipped_by(w: vec3<f32>, eps: f32) -> bool {
+    return G.sec_flags.x > 0.5 && P.misc.z < 0.5 && dot(w, G.sec_n.xyz) > G.sec_n.w + eps;
+}
+fn clipped(w: vec3<f32>) -> bool {
+    return clipped_by(w, 0.0);
+}
+
 struct MeshOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) wpos: vec3<f32>,
     @location(1) n: vec3<f32>,
-}
-
-@vertex
-fn vs_depth(@location(0) p: vec3<f32>) -> @builtin(position) vec4<f32> {
-    return G.view_proj * vec4<f32>(p, 1.0);
+    @location(2) opos: vec3<f32>,
 }
 
 @vertex
 fn vs_mesh(@location(0) p: vec3<f32>, @location(1) n: vec3<f32>) -> MeshOut {
     var o: MeshOut;
-    o.pos = G.view_proj * vec4<f32>(p, 1.0);
-    o.wpos = p;
-    o.n = n;
+    let w = P.model * vec4<f32>(p, 1.0);
+    o.pos = G.view_proj * w;
+    o.wpos = w.xyz;
+    o.n = (P.model * vec4<f32>(n, 0.0)).xyz;
+    o.opos = p;
     return o;
+}
+
+// Cap quad: the part's cross-section rectangle lying in the section plane.
+@vertex
+fn vs_cap(@builtin(vertex_index) vi: u32) -> MeshOut {
+    var c = array<vec2<f32>, 6>(
+        vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0),
+        vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0), vec2<f32>(0.0, 1.0));
+    let q = c[vi];
+    let u = mix(P.cap.x, P.cap.y, q.x);
+    let v = mix(P.cap.z, P.cap.w, q.y);
+    let w = G.sec_n.xyz * G.sec_n.w + G.sec_u.xyz * u + G.sec_v.xyz * v;
+    var o: MeshOut;
+    o.pos = G.view_proj * vec4<f32>(w, 1.0);
+    o.wpos = w;
+    o.n = G.sec_n.xyz;
+    o.opos = w;
+    return o;
+}
+
+// Stencil marking passes: only the clip test, so counts cover the clipped solid.
+@fragment
+fn fs_clip(in: MeshOut) {
+    if (clipped(in.wpos)) { discard; }
+}
+@fragment
+fn fs_clip_id(in: MeshOut) -> @location(0) u32 {
+    if (clipped(in.wpos)) { discard; }
+    return 0u;
+}
+@fragment
+fn fs_clip_col(in: MeshOut) -> @location(0) vec4<f32> {
+    if (clipped(in.wpos)) { discard; }
+    return vec4<f32>(0.0);
+}
+@fragment
+fn fs_cap_shadow(in: MeshOut) {
 }
 
 @vertex
@@ -43,11 +87,17 @@ fn vs_ground(@builtin(vertex_index) vi: u32) -> MeshOut {
     o.pos = G.view_proj * vec4<f32>(w, 1.0);
     o.wpos = w;
     o.n = vec3<f32>(0.0, 0.0, 1.0);
+    o.opos = w;
     return o;
 }
 
 @fragment
 fn fs_pre(in: MeshOut) -> @location(0) u32 {
+    if (clipped(in.wpos)) { discard; }
+    return u32(P.misc.x + 0.5);
+}
+@fragment
+fn fs_cap_pre(in: MeshOut) -> @location(0) u32 {
     return u32(P.misc.x + 0.5);
 }
 
@@ -138,6 +188,7 @@ fn vnoise(p: vec3<f32>) -> f32 {
 
 @fragment
 fn fs_mesh(in: MeshOut, @builtin(front_facing) ff: bool) -> @location(0) vec4<f32> {
+    if (clipped(in.wpos)) { discard; }
     var n = normalize(in.n);
     if (!ff) { n = -n; }
     let v = select(normalize(G.cam_pos.xyz - in.wpos), G.view_dir.xyz, G.cam_pos.w > 0.5);
@@ -148,7 +199,7 @@ fn fs_mesh(in: MeshOut, @builtin(front_facing) ff: bool) -> @location(0) vec4<f3
     if (kind > 3.5) {
         // wood: rings around the X axis, wobbled by noise
         let s = 1.0 / max(P.size.w, 1e-4);
-        let q = (in.wpos - P.size.xyz) * s;
+        let q = (in.opos - P.size.xyz) * s;
         let w = vnoise(q * vec3<f32>(1.5, 5.0, 5.0)) * 0.5 + vnoise(q * 17.0) * 0.12;
         let r = length(q.yz) * 7.0 + w * 2.0;
         let g = 0.5 + 0.5 * sin(r * 6.2832);
@@ -198,6 +249,41 @@ fn fs_mesh(in: MeshOut, @builtin(front_facing) ff: bool) -> @location(0) vec4<f3
     return vec4<f32>(tone(diff + spc), 1.0);
 }
 
+// ---------------------------------------------------------------- section cap
+@fragment
+fn fs_cap(in: MeshOut) -> @location(0) vec4<f32> {
+    var n = normalize(in.n);
+    let v = select(normalize(G.cam_pos.xyz - in.wpos), G.view_dir.xyz, G.cam_pos.w > 0.5);
+    if (dot(n, v) < 0.0) { n = -n; }
+    var base = P.color.rgb * 0.84;
+    let hl = P.misc.y;
+    if (hl > 1.5) {
+        base = mix(base, vec3<f32>(0.10, 0.36, 0.95), 0.30);
+    } else if (hl > 0.5) {
+        base = mix(base, vec3<f32>(1.0), 0.16);
+    }
+    if (G.sec_flags.z > 0.5) {
+        let period = G.misc.x * 4.5;
+        let sgn = select(1.0, -1.0, P.misc.w > 0.5);
+        let t = (in.pos.x + sgn * in.pos.y) / (period * 1.41421);
+        let d = abs(fract(t) - 0.5);
+        let fw = max(fwidth(t), 1e-4);
+        let line = 1.0 - smoothstep(0.05 - fw, 0.05 + fw, d);
+        base = base * (1.0 - 0.42 * line);
+    }
+    let sh = shadow_at(in.wpos, n);
+    let ao = ao_at(in.pos);
+    let kl = max(dot(n, G.key_dir.xyz), 0.0);
+    let fl = max(dot(n, G.fill_dir.xyz), 0.0);
+    let rl = max(dot(n, G.rim_dir.xyz), 0.0);
+    let key_c = vec3<f32>(1.0, 0.96, 0.90) * 2.5 * sh;
+    let fill_c = vec3<f32>(0.78, 0.86, 1.0) * 1.0;
+    let rim_c = vec3<f32>(1.0, 1.0, 1.0) * 1.3;
+    let hemi = mix(vec3<f32>(0.11, 0.105, 0.10), vec3<f32>(0.30, 0.33, 0.38), n.z * 0.5 + 0.5);
+    let diff = base * (hemi * ao + (key_c * kl + fill_c * fl + rim_c * rl) / PI);
+    return vec4<f32>(tone(diff), 1.0);
+}
+
 // ---------------------------------------------------------------- ground
 fn grid_line(p: vec2<f32>, spacing: f32) -> f32 {
     let c = p / spacing;
@@ -238,16 +324,20 @@ fn fs_ground(in: MeshOut) -> @location(0) vec4<f32> {
 struct EdgeOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) col: vec4<f32>,
+    @location(1) wpos: vec3<f32>,
 }
 
 @vertex
 fn vs_edge(@builtin(vertex_index) vi: u32, @location(0) a: vec3<f32>, @location(1) b: vec3<f32>) -> EdgeOut {
     var o: EdgeOut;
-    var ca = G.view_proj * vec4<f32>(a, 1.0);
-    var cb = G.view_proj * vec4<f32>(b, 1.0);
+    let wa = P.model * vec4<f32>(a, 1.0);
+    let wb = P.model * vec4<f32>(b, 1.0);
+    var ca = G.view_proj * wa;
+    var cb = G.view_proj * wb;
     if (ca.z < 0.0 && cb.z < 0.0) {
         o.pos = vec4<f32>(0.0, 0.0, 2.0, 1.0);
         o.col = vec4<f32>(0.0);
+        o.wpos = vec3<f32>(0.0);
         return o;
     }
     if (ca.z < 0.0) {
@@ -269,6 +359,7 @@ fn vs_edge(@builtin(vertex_index) vi: u32, @location(0) a: vec3<f32>, @location(
     let hl = P.misc.y;
     var width = G.misc.x;
     if (hl > 1.5) { width = width * 1.8; } else if (hl > 0.5) { width = width * 1.3; }
+    if (P.misc.z > 0.5) { width = width * 1.7; }
     let hw = width * 0.5;
     var c = mix(ca, cb, e);
     let off_px = nrm * s * hw + dir * (e * 2.0 - 1.0) * hw;
@@ -278,10 +369,12 @@ fn vs_edge(@builtin(vertex_index) vi: u32, @location(0) a: vec3<f32>, @location(
     if (G.shadow.w > 0.5) { col = col * 0.7; } else { col = col + vec3<f32>(0.01); }
     if (hl > 1.5) { col = vec3<f32>(0.05, 0.28, 0.95); } else if (hl > 0.5) { col = vec3<f32>(0.35, 0.55, 0.9); }
     o.col = vec4<f32>(col, 1.0);
+    o.wpos = mix(wa.xyz, wb.xyz, e);
     return o;
 }
 
 @fragment
 fn fs_edge(in: EdgeOut) -> @location(0) vec4<f32> {
+    if (clipped_by(in.wpos, G.scene.w * 2e-4)) { discard; }
     return in.col;
 }

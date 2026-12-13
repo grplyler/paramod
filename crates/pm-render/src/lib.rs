@@ -113,6 +113,27 @@ pub enum Backdrop {
     Transparent,
 }
 
+/// A cut through the scene, see docs/section.md. Hides the half-space `dot(p, normal) > offset`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SectionPlane {
+    /// Need not be unit length; a zero normal disables the section.
+    pub normal: Vec3,
+    pub offset: f32,
+    /// Fill the cut faces of every opaque part.
+    pub caps: bool,
+    /// Screen-space 45 degree hatching on the caps, alternating direction between parts.
+    pub hatch: bool,
+}
+
+impl SectionPlane {
+    /// A plane perpendicular to `axis` (0 = X, 1 = Y, 2 = Z) at `offset` along it, with caps on.
+    pub fn axis(axis: usize, offset: f32) -> Self {
+        let mut normal = Vec3::ZERO;
+        normal[axis.min(2)] = 1.0;
+        Self { normal, offset, caps: true, hatch: false }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RenderOptions {
     pub edges: bool,
@@ -123,11 +144,13 @@ pub struct RenderOptions {
     /// Highlighted part (index into the scene's parts).
     pub selected: Option<usize>,
     pub hovered: Option<usize>,
+    /// Cut the scene along a plane (None = whole model).
+    pub section: Option<SectionPlane>,
 }
 
 impl Default for RenderOptions {
     fn default() -> Self {
-        Self { edges: true, grid: true, shadows: true, ao: true, backdrop: Backdrop::Dark, selected: None, hovered: None }
+        Self { edges: true, grid: true, shadows: true, ao: true, backdrop: Backdrop::Dark, selected: None, hovered: None, section: None }
     }
 }
 
@@ -150,6 +173,12 @@ impl Renderer {
     /// Upload geometry. Call when the model changes, not per frame.
     pub fn set_meshes(&mut self, meshes: &[PartMesh]) {
         self.gpu.set_meshes(meshes);
+    }
+    /// Extra world transform per part, same order as `set_meshes` (applied on the GPU to faces,
+    /// edges, shadows, picking and section caps; no geometry is re-uploaded). Missing entries and
+    /// an empty slice mean identity. Transforms should be rigid (rotation + translation).
+    pub fn set_part_transforms(&mut self, transforms: &[pm_core::glam::Mat4]) {
+        self.gpu.set_part_transforms(transforms);
     }
     /// Render and read back. Blocking; a few ms at viewport sizes. On a GPU failure the frame is
     /// blank (and the cause is printed to stderr), never a panic.

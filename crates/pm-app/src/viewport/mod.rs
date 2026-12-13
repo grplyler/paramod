@@ -373,6 +373,7 @@ impl Viewport {
             backdrop: self.display.backdrop,
             selected: self.selected,
             hovered: self.hovered,
+            ..Default::default()
         }
     }
 

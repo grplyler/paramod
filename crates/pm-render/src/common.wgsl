@@ -16,6 +16,10 @@ struct Globals {
     bg_bot: vec4<f32>,
     misc: vec4<f32>,      // edge width px, edge ndc depth bias, ao radius, shadow texel (world)
     shadow: vec4<f32>,    // 1/shadow size, shadow depth bias, ground on, light theme
+    sec_n: vec4<f32>,     // section plane: unit normal xyz, offset
+    sec_u: vec4<f32>,     // in-plane axes (cap quads)
+    sec_v: vec4<f32>,
+    sec_flags: vec4<f32>, // enabled, caps, hatch, 0
 }
 @group(0) @binding(0) var<uniform> G: Globals;
 

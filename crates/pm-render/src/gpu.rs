@@ -1,10 +1,10 @@
 //! wgpu backend: shadow map, id/depth prepass, SSAO, MSAA colour pass with edges, readback.
-use crate::{Backdrop, Camera, RenderOptions};
+use crate::{Backdrop, Camera, RenderOptions, SectionPlane};
 use anyhow::{Context, Result, anyhow};
 use bytemuck::{Pod, Zeroable};
 use pm_core::{
     Material, PartMesh,
-    glam::{Vec3, camera::rh},
+    glam::{Mat4, Vec3, camera::rh},
 };
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use wgpu::util::DeviceExt;
@@ -12,7 +12,7 @@ use wgpu::util::DeviceExt;
 const SHADOW_SIZE: u32 = 2048;
 const MSAA: u32 = 4;
 const COLOR_FMT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
-const DEPTH_FMT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+const DEPTH_FMT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
 
 const COMMON: &str = include_str!("common.wgsl");
 const SCENE: &str = include_str!("scene.wgsl");
@@ -38,6 +38,10 @@ struct Globals {
     bg_bot: [f32; 4],
     misc: [f32; 4],
     shadow: [f32; 4],
+    sec_n: [f32; 4],
+    sec_u: [f32; 4],
+    sec_v: [f32; 4],
+    sec_flags: [f32; 4],
 }
 
 #[repr(C)]
@@ -48,6 +52,22 @@ struct PartU {
     misc: [f32; 4],
     /// Part bounding sphere: centre xyz, radius (scales the wood grain).
     size: [f32; 4],
+    model: [[f32; 4]; 4],
+    /// Cap quad extent in section-plane coordinates: u min, u max, v min, v max.
+    cap: [f32; 4],
+}
+
+impl PartU {
+    fn overlay(misc_z: f32) -> Self {
+        Self {
+            color: [0.0; 4],
+            params: [0.0; 4],
+            misc: [0.0, 0.0, misc_z, 0.0],
+            size: [0.0, 0.0, 0.0, 1.0],
+            model: Mat4::IDENTITY.to_cols_array_2d(),
+            cap: [0.0; 4],
+        }
+    }
 }
 
 fn part_size(m: &pm_core::Mesh) -> [f32; 4] {
@@ -63,6 +83,13 @@ fn part_size(m: &pm_core::Mesh) -> [f32; 4] {
 
 struct GpuPart {
     part: usize,
+    /// Index in the slice given to `set_meshes` (selects the entry of `set_part_transforms`).
+    src: usize,
+    /// CPU copy for the section outline.
+    cpu_pos: Vec<[f32; 3]>,
+    cpu_idx: Vec<u32>,
+    lo: Vec3,
+    hi: Vec3,
     vbuf: wgpu::Buffer,
     ibuf: wgpu::Buffer,
     index_count: u32,
@@ -103,6 +130,12 @@ pub struct Gpu {
     bgl_post_blur: wgpu::BindGroupLayout,
     bgl_part: wgpu::BindGroupLayout,
     p_shadow: wgpu::RenderPipeline,
+    p_mark_shadow: wgpu::RenderPipeline,
+    p_cap_shadow: wgpu::RenderPipeline,
+    p_mark_pre: wgpu::RenderPipeline,
+    p_cap_pre: wgpu::RenderPipeline,
+    p_mark_col: wgpu::RenderPipeline,
+    p_cap_col: wgpu::RenderPipeline,
     p_pre_mesh: wgpu::RenderPipeline,
     p_pre_ground: wgpu::RenderPipeline,
     p_bg: wgpu::RenderPipeline,
@@ -118,9 +151,17 @@ pub struct Gpu {
     light_bg: wgpu::BindGroup,
     ground_buf: wgpu::Buffer,
     ground_bg: wgpu::BindGroup,
+    shadow_att: wgpu::TextureView,
     shadow_view: wgpu::TextureView,
     shadow_samp: wgpu::Sampler,
     lin_samp: wgpu::Sampler,
+    outline_buf: wgpu::Buffer,
+    outline_bg: wgpu::BindGroup,
+    outline_count: u32,
+    outline_key: Option<(SectionPlane, u64)>,
+    /// Bumped whenever geometry or part transforms change (invalidates the section outline).
+    geom_version: u64,
+    transforms: Vec<Mat4>,
     parts: Vec<GpuPart>,
     bounds: (Vec3, Vec3),
     targets: Option<Targets>,
@@ -235,7 +276,6 @@ impl Gpu {
                 immediate_size: 0,
             })
         };
-        let l_g = layout("l-g", &[&bgl_globals]);
         let l_gp = layout("l-gp", &[&bgl_globals, &bgl_part]);
         let l_gpm = layout("l-gpm", &[&bgl_globals, &bgl_part, &bgl_main]);
         let l_ssao = layout("l-ssao", &[&bgl_globals, &bgl_post_ao]);
@@ -303,26 +343,147 @@ impl Gpu {
             Some(wgpu::ColorTargetState { format: COLOR_FMT, blend, write_mask: wgpu::ColorWrites::ALL })
         };
 
+        let shadow_bias = wgpu::DepthBiasState { constant: 2, slope_scale: 2.5, clamp: 0.0 };
         let p_shadow = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("shadow"),
-            layout: Some(&l_g),
+            layout: Some(&l_gp),
             vertex: wgpu::VertexState {
                 module: &m_scene,
-                entry_point: Some("vs_depth"),
+                entry_point: Some("vs_mesh"),
                 compilation_options: Default::default(),
                 buffers: &[Some(mesh_layout.clone())],
             },
             primitive: tri,
-            depth_stencil: depth_state(
-                true,
-                wgpu::CompareFunction::Less,
-                wgpu::DepthBiasState { constant: 2, slope_scale: 2.5, clamp: 0.0 },
-            ),
+            depth_stencil: depth_state(true, wgpu::CompareFunction::Less, shadow_bias),
             multisample: ms1,
-            fragment: None,
+            fragment: Some(wgpu::FragmentState {
+                module: &m_scene,
+                entry_point: Some("fs_clip"),
+                compilation_options: Default::default(),
+                targets: &[],
+            }),
             multiview_mask: None,
             cache: None,
         });
+        // Section caps by per-part stencil counting: the marking draw counts front/back faces of
+        // the clipped part (no depth test, no colour); the cap quad then fills where the count is
+        // non-zero and resets the stencil to zero for the next part.
+        let mark_face = |op| wgpu::StencilFaceState {
+            compare: wgpu::CompareFunction::Always,
+            fail_op: wgpu::StencilOperation::Keep,
+            depth_fail_op: wgpu::StencilOperation::Keep,
+            pass_op: op,
+        };
+        let cap_face = wgpu::StencilFaceState {
+            compare: wgpu::CompareFunction::NotEqual,
+            fail_op: wgpu::StencilOperation::Keep,
+            depth_fail_op: wgpu::StencilOperation::Zero,
+            pass_op: wgpu::StencilOperation::Zero,
+        };
+        let mark_ds = |bias: wgpu::DepthBiasState| {
+            Some(wgpu::DepthStencilState {
+                format: DEPTH_FMT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: wgpu::StencilState {
+                    front: mark_face(wgpu::StencilOperation::DecrementWrap),
+                    back: mark_face(wgpu::StencilOperation::IncrementWrap),
+                    read_mask: 0xff,
+                    write_mask: 0xff,
+                },
+                bias,
+            })
+        };
+        let cap_ds = |compare: wgpu::CompareFunction, bias: wgpu::DepthBiasState| {
+            Some(wgpu::DepthStencilState {
+                format: DEPTH_FMT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(compare),
+                stencil: wgpu::StencilState { front: cap_face, back: cap_face, read_mask: 0xff, write_mask: 0xff },
+                bias,
+            })
+        };
+        let no_write = |format| Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::empty() });
+        let cap_pipes = |label: &str,
+                         layout: &wgpu::PipelineLayout,
+                         ms: wgpu::MultisampleState,
+                         compare: wgpu::CompareFunction,
+                         bias: wgpu::DepthBiasState,
+                         mark_fs: &str,
+                         cap_fs: &str,
+                         mark_target: Option<wgpu::ColorTargetState>,
+                         cap_target: Option<wgpu::ColorTargetState>| {
+            let mark_targets: Vec<Option<wgpu::ColorTargetState>> = mark_target.into_iter().map(Some).collect();
+            let cap_targets: Vec<Option<wgpu::ColorTargetState>> = cap_target.into_iter().map(Some).collect();
+            let mark = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(&format!("mark-{label}")),
+                layout: Some(layout),
+                vertex: wgpu::VertexState {
+                    module: &m_scene,
+                    entry_point: Some("vs_mesh"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(mesh_layout.clone())],
+                },
+                primitive: tri,
+                depth_stencil: mark_ds(bias),
+                multisample: ms,
+                fragment: Some(wgpu::FragmentState {
+                    module: &m_scene,
+                    entry_point: Some(mark_fs),
+                    compilation_options: Default::default(),
+                    targets: &mark_targets,
+                }),
+                multiview_mask: None,
+                cache: None,
+            });
+            let cap = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(&format!("cap-{label}")),
+                layout: Some(layout),
+                vertex: wgpu::VertexState {
+                    module: &m_scene,
+                    entry_point: Some("vs_cap"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: tri,
+                depth_stencil: cap_ds(compare, bias),
+                multisample: ms,
+                fragment: Some(wgpu::FragmentState {
+                    module: &m_scene,
+                    entry_point: Some(cap_fs),
+                    compilation_options: Default::default(),
+                    targets: &cap_targets,
+                }),
+                multiview_mask: None,
+                cache: None,
+            });
+            (mark, cap)
+        };
+        let (p_mark_shadow, p_cap_shadow) = cap_pipes(
+            "shadow", &l_gp, ms1, wgpu::CompareFunction::Less, shadow_bias, "fs_clip", "fs_cap_shadow", None, None,
+        );
+        let (p_mark_pre, p_cap_pre) = cap_pipes(
+            "pre",
+            &l_gp,
+            ms1,
+            wgpu::CompareFunction::Less,
+            no_bias,
+            "fs_clip_id",
+            "fs_cap_pre",
+            no_write(wgpu::TextureFormat::R32Uint),
+            Some(wgpu::ColorTargetState { format: wgpu::TextureFormat::R32Uint, blend: None, write_mask: wgpu::ColorWrites::ALL }),
+        );
+        let (p_mark_col, p_cap_col) = cap_pipes(
+            "col",
+            &l_gpm,
+            ms,
+            wgpu::CompareFunction::LessEqual,
+            no_bias,
+            "fs_clip_col",
+            "fs_cap",
+            no_write(COLOR_FMT),
+            Some(wgpu::ColorTargetState { format: COLOR_FMT, blend: None, write_mask: wgpu::ColorWrites::ALL }),
+        );
         let id_target = Some(wgpu::ColorTargetState {
             format: wgpu::TextureFormat::R32Uint,
             blend: None,
@@ -504,13 +665,30 @@ impl Gpu {
         let light_bg = g_bg(&light_buf);
         let ground_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("ground-part"),
-            contents: bytemuck::bytes_of(&PartU::zeroed()),
+            contents: bytemuck::bytes_of(&PartU::overlay(1.0)),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
         let ground_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("ground-part"),
             layout: &bgl_part,
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: ground_buf.as_entire_binding() }],
+        });
+
+        let outline_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("section-outline"),
+            size: 24,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let outline_ubuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("outline-part"),
+            contents: bytemuck::bytes_of(&PartU::overlay(1.0)),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let outline_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("outline-part"),
+            layout: &bgl_part,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: outline_ubuf.as_entire_binding() }],
         });
 
         let shadow_tex = device.create_texture(&wgpu::TextureDescriptor {
@@ -524,7 +702,11 @@ impl Gpu {
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
-        let shadow_view = shadow_tex.create_view(&Default::default());
+        let shadow_att = shadow_tex.create_view(&Default::default());
+        let shadow_view = shadow_tex.create_view(&wgpu::TextureViewDescriptor {
+            aspect: wgpu::TextureAspect::DepthOnly,
+            ..Default::default()
+        });
         let shadow_samp = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("shadow-samp"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -549,6 +731,12 @@ impl Gpu {
             bgl_post_blur,
             bgl_part,
             p_shadow,
+            p_mark_shadow,
+            p_cap_shadow,
+            p_mark_pre,
+            p_cap_pre,
+            p_mark_col,
+            p_cap_col,
             p_pre_mesh,
             p_pre_ground,
             p_bg,
@@ -564,9 +752,16 @@ impl Gpu {
             light_bg,
             ground_buf,
             ground_bg,
+            shadow_att,
             shadow_view,
             shadow_samp,
             lin_samp,
+            outline_buf,
+            outline_bg,
+            outline_count: 0,
+            outline_key: None,
+            geom_version: 0,
+            transforms: Vec::new(),
             parts: Vec::new(),
             bounds: (Vec3::splat(-1.0), Vec3::splat(1.0)),
             targets: None,
@@ -585,8 +780,9 @@ impl Gpu {
     fn set_meshes_inner(&mut self, meshes: &[PartMesh]) {
         self.parts.clear();
         self.has_frame = false;
+        self.geom_version += 1;
         let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
-        for pm in meshes {
+        for (src, pm) in meshes.iter().enumerate() {
             let m = &pm.mesh;
             let n = m.positions.len();
             if n == 0 || m.indices.len() < 3 {
@@ -603,12 +799,15 @@ impl Gpu {
             }
             let normals = if m.normals.len() == n { m.normals.clone() } else { smooth_normals(&m.positions, &indices) };
             let mut verts: Vec<f32> = Vec::with_capacity(n * 6);
+            let (mut plo, mut phi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
             for (p, nrm) in m.positions.iter().zip(&normals) {
                 verts.extend_from_slice(p);
                 verts.extend_from_slice(nrm);
-                lo = lo.min(Vec3::from(*p));
-                hi = hi.max(Vec3::from(*p));
+                plo = plo.min(Vec3::from(*p));
+                phi = phi.max(Vec3::from(*p));
             }
+            lo = lo.min(plo);
+            hi = hi.max(phi);
             let edges: Vec<f32> = m.edges.iter().flat_map(|e| [e[0][0], e[0][1], e[0][2], e[1][0], e[1][1], e[1][2]]).collect();
             let vbuf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some(&pm.name),
@@ -640,6 +839,11 @@ impl Gpu {
             });
             self.parts.push(GpuPart {
                 part: pm.part,
+                src,
+                cpu_pos: m.positions.clone(),
+                cpu_idx: indices.clone(),
+                lo: plo,
+                hi: phi,
                 vbuf,
                 ibuf,
                 index_count: indices.len() as u32,
@@ -654,6 +858,76 @@ impl Gpu {
             });
         }
         self.bounds = if lo.x <= hi.x { (lo, hi) } else { (Vec3::splat(-1.0), Vec3::splat(1.0)) };
+    }
+
+    pub fn set_part_transforms(&mut self, transforms: &[Mat4]) {
+        self.transforms.clear();
+        self.transforms.extend(transforms.iter().copied().map(|m| if m.is_finite() { m } else { Mat4::IDENTITY }));
+        self.geom_version += 1;
+    }
+
+    fn model_of(&self, p: &GpuPart) -> Mat4 {
+        self.transforms.get(p.src).copied().unwrap_or(Mat4::IDENTITY)
+    }
+
+    /// Rebuild the cut outline (plane x mesh segments) when the plane, geometry or transforms changed.
+    fn update_outline(&mut self, sec: Option<SectionPlane>, n: Vec3) {
+        let Some(sec) = sec else {
+            self.outline_count = 0;
+            self.outline_key = None;
+            return;
+        };
+        if self.outline_key == Some((sec, self.geom_version)) {
+            return;
+        }
+        self.outline_key = Some((sec, self.geom_version));
+        let mut segs: Vec<f32> = Vec::new();
+        let mut dist: Vec<f32> = Vec::new();
+        let mut world: Vec<Vec3> = Vec::new();
+        for p in &self.parts {
+            let m = self.model_of(p);
+            world.clear();
+            dist.clear();
+            world.extend(p.cpu_pos.iter().map(|q| m.transform_point3(Vec3::from(*q))));
+            dist.extend(world.iter().map(|w| w.dot(n) - sec.offset));
+            let (mut dmin, mut dmax) = (f32::MAX, f32::MIN);
+            for &d in &dist {
+                dmin = dmin.min(d);
+                dmax = dmax.max(d);
+            }
+            if dmin > 0.0 || dmax <= 0.0 {
+                continue;
+            }
+            for t in p.cpu_idx.chunks_exact(3) {
+                let d = [dist[t[0] as usize], dist[t[1] as usize], dist[t[2] as usize]];
+                let inside = [d[0] <= 0.0, d[1] <= 0.0, d[2] <= 0.0];
+                if inside[0] == inside[1] && inside[1] == inside[2] {
+                    continue;
+                }
+                let mut pts = [Vec3::ZERO; 2];
+                let mut k = 0;
+                for (a, b) in [(0usize, 1usize), (1, 2), (2, 0)] {
+                    if inside[a] != inside[b] && k < 2 {
+                        let (wa, wb) = (world[t[a] as usize], world[t[b] as usize]);
+                        let f = d[a] / (d[a] - d[b]);
+                        pts[k] = wa + (wb - wa) * f;
+                        k += 1;
+                    }
+                }
+                if k == 2 && (pts[0] - pts[1]).length_squared() > 0.0 {
+                    segs.extend_from_slice(&pts[0].to_array());
+                    segs.extend_from_slice(&pts[1].to_array());
+                }
+            }
+        }
+        self.outline_count = (segs.len() / 6) as u32;
+        if self.outline_count > 0 {
+            self.outline_buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("section-outline"),
+                contents: bytemuck::cast_slice(&segs),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+        }
     }
 
     fn ensure_targets(&mut self, w: u32, h: u32) {
@@ -682,7 +956,12 @@ impl Gpu {
         let msaa_depth = mk("msaa-depth", DEPTH_FMT, ra, MSAA).create_view(&Default::default());
         let resolve = mk("resolve", COLOR_FMT, ra | cs, 1);
         let resolve_view = resolve.create_view(&Default::default());
-        let pre_depth = mk("pre-depth", DEPTH_FMT, ra | tb, 1).create_view(&Default::default());
+        let pre_depth_tex = mk("pre-depth", DEPTH_FMT, ra | tb, 1);
+        let pre_depth = pre_depth_tex.create_view(&Default::default());
+        let pre_depth_sample = pre_depth_tex.create_view(&wgpu::TextureViewDescriptor {
+            aspect: wgpu::TextureAspect::DepthOnly,
+            ..Default::default()
+        });
         let id_tex = mk("ids", wgpu::TextureFormat::R32Uint, ra | cs, 1);
         let id_view = id_tex.create_view(&Default::default());
         let ao_raw_view = mk("ao-raw", wgpu::TextureFormat::R8Unorm, ra | tb, 1).create_view(&Default::default());
@@ -700,13 +979,13 @@ impl Gpu {
         let bg_ssao = d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("ssao"),
             layout: &self.bgl_post_ao,
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&pre_depth) }],
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&pre_depth_sample) }],
         });
         let bg_blur = d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("blur"),
             layout: &self.bgl_post_blur,
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&pre_depth) },
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&pre_depth_sample) },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&ao_raw_view) },
             ],
         });
@@ -744,7 +1023,50 @@ impl Gpu {
 
     fn render_inner(&mut self, cam: &Camera, opts: &RenderOptions, w: u32, h: u32) -> Result<Vec<u8>> {
         self.ensure_targets(w, h);
-        let (lo, hi) = self.bounds;
+        let (static_lo, _) = self.bounds;
+        // Section plane (unit normal) and in-plane axes.
+        let sec = opts.section.filter(|s| s.normal.is_finite() && s.offset.is_finite() && s.normal.length_squared() > 1e-12);
+        let sec = sec.map(|s| SectionPlane { normal: s.normal.normalize(), ..s });
+        let sn = sec.map_or(Vec3::Z, |s| s.normal);
+        let helper = if sn.z.abs() < 0.9 { Vec3::Z } else { Vec3::X };
+        let su = helper.cross(sn).normalize();
+        let sv = sn.cross(su);
+        let sec_off = sec.map_or(0.0, |s| s.offset);
+        // Bounds including part transforms (camera planes, shadow frustum); ground stays put.
+        let (mut lo, mut hi) = self.bounds;
+        // Per part: model matrix, cap rectangle (None when the plane misses the part).
+        let mut models: Vec<Mat4> = Vec::with_capacity(self.parts.len());
+        let mut caps: Vec<Option<[f32; 4]>> = Vec::with_capacity(self.parts.len());
+        for p in &self.parts {
+            let m = self.model_of(p);
+            models.push(m);
+            let (mut wlo, mut whi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+            let (mut dlo, mut dhi) = (f32::MAX, f32::MIN);
+            let (mut ulo, mut uhi, mut vlo, mut vhi) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+            for i in 0..8 {
+                let c = Vec3::new(
+                    if i & 1 == 0 { p.lo.x } else { p.hi.x },
+                    if i & 2 == 0 { p.lo.y } else { p.hi.y },
+                    if i & 4 == 0 { p.lo.z } else { p.hi.z },
+                );
+                let wp = m.transform_point3(c);
+                wlo = wlo.min(wp);
+                whi = whi.max(wp);
+                let d = wp.dot(sn) - sec_off;
+                dlo = dlo.min(d);
+                dhi = dhi.max(d);
+                let (u, v) = (wp.dot(su), wp.dot(sv));
+                ulo = ulo.min(u);
+                uhi = uhi.max(u);
+                vlo = vlo.min(v);
+                vhi = vhi.max(v);
+            }
+            lo = lo.min(wlo);
+            hi = hi.max(whi);
+            let pad = 0.01 * (uhi - ulo).max(vhi - vlo) + 1e-4;
+            caps.push((sec.is_some() && dlo <= 0.0 && dhi > 0.0).then_some([ulo - pad, uhi + pad, vlo - pad, vhi + pad]));
+        }
+        self.update_outline(sec, sn);
         let center = (lo + hi) * 0.5;
         let radius = ((hi - lo).length() * 0.5).max(1e-4);
         let eye = cam.position();
@@ -772,7 +1094,7 @@ impl Gpu {
         let light_vp = rh::proj::directx::orthographic(-s, s, -s, s, 1.5 * radius, 7.0 * radius)
             * rh::view::look_at_mat4(light_eye, center, light_up);
 
-        let ground_z = lo.z - 0.0015 * radius;
+        let ground_z = static_lo.z - 0.0015 * radius;
         let show_ground = opts.grid && eye.z > ground_z + 1e-4 * radius || (opts.shadows && eye.z > ground_z);
         let show_ground = show_ground && !self.parts.is_empty();
         let spacing = 10f32.powf((radius / 3.0).log10().floor());
@@ -807,6 +1129,15 @@ impl Gpu {
             bg_bot,
             misc: [edge_px, edge_bias, 0.14 * radius, 2.0 * s / SHADOW_SIZE as f32],
             shadow: [1.0 / SHADOW_SIZE as f32, 0.0008, show_ground as u8 as f32, light_theme],
+            sec_n: v4(sn, sec_off),
+            sec_u: v4(su, 0.0),
+            sec_v: v4(sv, 0.0),
+            sec_flags: [
+                sec.is_some() as u8 as f32,
+                sec.is_some_and(|s| s.caps) as u8 as f32,
+                sec.is_some_and(|s| s.hatch) as u8 as f32,
+                0.0,
+            ],
         };
         let mut light_globals = globals;
         light_globals.view_proj = light_vp.to_cols_array_2d();
@@ -815,7 +1146,7 @@ impl Gpu {
         self.queue.write_buffer(
             &self.ground_buf,
             0,
-            bytemuck::bytes_of(&PartU { color: [0.0; 4], params: [0.0; 4], misc: [0.0; 4], size: [0.0, 0.0, 0.0, 1.0] }),
+            bytemuck::bytes_of(&PartU::overlay(1.0)),
         );
         for (i, p) in self.parts.iter().enumerate() {
             let hl = if opts.selected == Some(p.part) {
@@ -825,7 +1156,14 @@ impl Gpu {
             } else {
                 0.0
             };
-            let u = PartU { color: p.color, params: p.params, misc: [(i + 1) as f32, hl, 0.0, 0.0], size: p.size };
+            let u = PartU {
+                color: p.color,
+                params: p.params,
+                misc: [(i + 1) as f32, hl, 0.0, (i % 2) as f32],
+                size: p.size,
+                model: models[i].to_cols_array_2d(),
+                cap: caps[i].unwrap_or([0.0; 4]),
+            };
             self.queue.write_buffer(&p.ubuf, 0, bytemuck::bytes_of(&u));
         }
 
@@ -836,16 +1174,23 @@ impl Gpu {
             wgpu::RenderPassDepthStencilAttachment {
                 view,
                 depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
-                stencil_ops: None,
+                stencil_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0), store: wgpu::StoreOp::Discard }),
             }
         }
+        let do_caps = sec.is_some_and(|s| s.caps);
+        // Caps of opaque parts the plane cuts.
+        let cap_parts: Vec<&GpuPart> = if do_caps {
+            self.parts.iter().zip(&caps).filter(|(p, c)| c.is_some() && !p.translucent).map(|(p, _)| p).collect()
+        } else {
+            Vec::new()
+        };
 
         // 1. shadow map
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("shadow"),
                 color_attachments: &[],
-                depth_stencil_attachment: Some(depth_clear(&self.shadow_view)),
+                depth_stencil_attachment: Some(depth_clear(&self.shadow_att)),
                 timestamp_writes: None,
                 occlusion_query_set: None,
                 multiview_mask: None,
@@ -854,9 +1199,20 @@ impl Gpu {
                 pass.set_pipeline(&self.p_shadow);
                 pass.set_bind_group(0, &self.light_bg, &[]);
                 for p in self.parts.iter().filter(|p| !p.translucent) {
+                    pass.set_bind_group(1, &p.bg, &[]);
                     pass.set_vertex_buffer(0, p.vbuf.slice(..));
                     pass.set_index_buffer(p.ibuf.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..p.index_count, 0, 0..1);
+                }
+                for p in &cap_parts {
+                    pass.set_bind_group(1, &p.bg, &[]);
+                    pass.set_pipeline(&self.p_mark_shadow);
+                    pass.set_vertex_buffer(0, p.vbuf.slice(..));
+                    pass.set_index_buffer(p.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..p.index_count, 0, 0..1);
+                    pass.set_pipeline(&self.p_cap_shadow);
+                    pass.set_stencil_reference(0);
+                    pass.draw(0..6, 0..1);
                 }
             }
         }
@@ -887,6 +1243,16 @@ impl Gpu {
                 pass.set_vertex_buffer(0, p.vbuf.slice(..));
                 pass.set_index_buffer(p.ibuf.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..p.index_count, 0, 0..1);
+            }
+            for p in &cap_parts {
+                pass.set_bind_group(1, &p.bg, &[]);
+                pass.set_pipeline(&self.p_mark_pre);
+                pass.set_vertex_buffer(0, p.vbuf.slice(..));
+                pass.set_index_buffer(p.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..p.index_count, 0, 0..1);
+                pass.set_pipeline(&self.p_cap_pre);
+                pass.set_stencil_reference(0);
+                pass.draw(0..6, 0..1);
             }
         }
         // 3. SSAO + blur
@@ -946,6 +1312,16 @@ impl Gpu {
                 pass.set_index_buffer(p.ibuf.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..p.index_count, 0, 0..1);
             }
+            for p in &cap_parts {
+                pass.set_bind_group(1, &p.bg, &[]);
+                pass.set_pipeline(&self.p_mark_col);
+                pass.set_vertex_buffer(0, p.vbuf.slice(..));
+                pass.set_index_buffer(p.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..p.index_count, 0, 0..1);
+                pass.set_pipeline(&self.p_cap_col);
+                pass.set_stencil_reference(0);
+                pass.draw(0..6, 0..1);
+            }
             if opts.edges {
                 pass.set_pipeline(&self.p_edge);
                 for p in &self.parts {
@@ -955,6 +1331,12 @@ impl Gpu {
                         pass.draw(0..6, 0..p.edge_count);
                     }
                 }
+            }
+            if sec.is_some() && self.outline_count > 0 {
+                pass.set_pipeline(&self.p_edge);
+                pass.set_bind_group(1, &self.outline_bg, &[]);
+                pass.set_vertex_buffer(0, self.outline_buf.slice(..));
+                pass.draw(0..6, 0..self.outline_count);
             }
             pass.set_pipeline(&self.p_glass);
             for p in self.parts.iter().filter(|p| p.translucent) {
