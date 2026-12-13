@@ -172,12 +172,12 @@ gate: cargo build --workspace && cargo test --workspace --exclude pm-app
 - [x] CLI `pm motion` (frames, optional GIF), `pm bench`, `pm build --section`
 - [x] check: cargo test -p pm-engine
 
-### T38 app-motion · p:6 · m:sonnet · reads: motion, section · owns: crates/pm-app/** · deps: T37 T29 · status: doing:T38
-- [ ] Motion tab per docs/motion.md (study selector, play/pause/loop/speed, scrub bar, joint list with drag-to-pose, plot); playback pushes per-part transforms to the viewport at display rate without re-meshing
-- [ ] Section controls in the viewport overlay per docs/section.md, live while dragging and during playback
-- [ ] Extend `--selftest`: play a study, scrub, drag a joint, toggle the section on each axis; window-only screenshots
-- [ ] From earlier reports: cap the Parts tree's height (it pushes Sketches and Parameters off-screen on the table and cart); skip the duplicate last frame when looping; drag-to-pose drives the crank-type joints via `pose_from` with the previous frame as the guess; check that section hatch direction really alternates between neighbouring parts
-- [ ] check: cargo build -p pm-app && cargo test -p pm-app
+### T38 app-motion · p:6 · m:sonnet · reads: motion, section · owns: crates/pm-app/** · deps: T37 T29 · status: done
+- [x] Motion tab per docs/motion.md (study selector, play/pause/loop/speed, scrub bar, joint list with drag-to-pose, plot); playback pushes per-part transforms to the viewport at display rate without re-meshing
+- [x] Section controls in the viewport overlay per docs/section.md, live while dragging and during playback
+- [x] Extend `--selftest`: play a study, scrub, drag a joint, toggle the section on each axis; window-only screenshots
+- [x] From earlier reports: cap the Parts tree's height (it pushes Sketches and Parameters off-screen on the table and cart); skip the duplicate last frame when looping; drag-to-pose drives the crank-type joints via `pose_from` with the previous frame as the guess; check that section hatch direction really alternates between neighbouring parts
+- [x] check: cargo build -p pm-app && cargo test -p pm-app
 
 ## Phase 9 V8 benchmark
 gate: cargo run -q --release -p pm-cli -- bench examples/v8.pmod
@@ -189,12 +189,18 @@ gate: cargo run -q --release -p pm-cli -- bench examples/v8.pmod
 - [x] Benchmark in docs/v8.md with real numbers from `pm bench` (build, meshes per definition, kinematic solve per frame, dynamic step, render with and without section), a section render through one bank, and the net torque curve from `driver_efforts`
 - [x] check: cargo test -p pm-engine --test v8
 
-### T41 v8-selfrun · p:6 · m:opus · reads: lang, motion · owns: crates/pm-lang/**, crates/pm-motion/**, crates/pm-sim/**, crates/pm-engine/**, crates/pm-cli/**, examples/v8.pmod, examples/v8/**, docs/v8.md, docs/lang.md, docs/motion.md, docs/engine.md · deps: T39 · status: todo
-- [ ] State-dependent loads (`pm_core::StateLoad`, `MotionStudy::state_loads`, already in pm-core): language `load "bore 1" by "main" over 720 = expr` with `a` bound to the `by` joint's value (degrees for revolutes), sampled into the table; pm-sim applies it from the measured joint value every substep; `driver_efforts` and the engine use it from each frame's joint values
-- [ ] V8 `spinup` runs under its own gas loads with no crank motor: starts from a small initial speed or a short starter torque, accelerates in the right direction, and reaches a steady speed against a speed-proportional brake load; test asserts direction, firing order and that mean speed settles; un-ignore or replace `free_crank_spinup`
-- [ ] `pm build --png --section` and `render_view` frame the visible (cut) geometry instead of the whole model
-- [ ] V8 exterior so it reads as an engine from outside: valve covers over the valve gear, an intake manifold in the valley, exhaust manifolds, a front pulley and timing cover; shared definitions, exact B-rep where the kernel allows; look at iso renders from front and rear quarters
-- [ ] Update docs/v8.md (numbers from commands you ran), docs/lang.md and docs/motion.md
+### T41 v8-selfrun · p:6 · m:opus · reads: lang, motion · owns: crates/pm-lang/**, crates/pm-motion/**, crates/pm-sim/**, crates/pm-engine/**, crates/pm-cli/**, examples/v8.pmod, examples/v8/**, docs/v8.md, docs/lang.md, docs/motion.md, docs/engine.md · deps: T39 · status: done
+- [x] State-dependent loads (`pm_core::StateLoad`, `MotionStudy::state_loads`, already in pm-core): language `load "bore 1" by "main" over 720 = expr` with `a` bound to the `by` joint's value (degrees for revolutes), sampled into the table; pm-sim applies it from the measured joint value every substep; `driver_efforts` and the engine use it from each frame's joint values
+- [x] V8 `spinup` runs under its own gas loads with no crank motor: starts from a small initial speed or a short starter torque, accelerates in the right direction, and reaches a steady speed against a speed-proportional brake load; test asserts direction, firing order and that mean speed settles; un-ignore or replace `free_crank_spinup`
+- [x] `pm build --png --section` and `render_view` frame the visible (cut) geometry instead of the whole model
+- [x] V8 exterior so it reads as an engine from outside: valve covers over the valve gear, an intake manifold in the valley, exhaust manifolds, a front pulley and timing cover; shared definitions, exact B-rep where the kernel allows; look at iso renders from front and rear quarters
+- [x] Update docs/v8.md (numbers from commands you ran), docs/lang.md and docs/motion.md
+- [x] check: cargo test -p pm-lang -p pm-motion -p pm-sim -p pm-engine
+
+### T42 motion-debt · p:6 · m:sonnet · reads: motion · owns: crates/pm-core/src/motion.rs (this change only, granted by the lead), crates/pm-lang/**, crates/pm-motion/**, crates/pm-sim/**, crates/pm-engine/**, examples/v8.pmod, docs/v8.md, docs/motion.md, docs/lang.md · deps: T41 · status: todo
+- [ ] Replace the brake hack (a `StateLoad` with `period = 0`, read by `pm_motion::damper`) with a real contract field: `pm_core::Damper { joint, coefficient }` and `MotionStudy::dampers` (serde default); language `brake`, pm-sim, `driver_efforts` and the engine use it; no `period = 0` convention left anywhere
+- [ ] The V8 block must build as exact B-rep reliably: find where its ~15 s goes and cut it (fewer or cheaper boolean steps, split the block into exact sub-parts if needed), and make the B-rep time budget a setting (`PARAMOD_BREP_TIMEOUT` seconds, default raised if the cut is not enough); five consecutive release `pm bench examples/v8.pmod` runs with no fallback warning
+- [ ] State the valve limit plainly in docs/v8.md (valves held shut in `spinup`) and correct its numbers from commands you ran
 - [ ] check: cargo test -p pm-lang -p pm-motion -p pm-sim -p pm-engine
 
 ### T40 qa-3 · p:5 · m:sonnet · owns: README.md, docs/screenshots.html, docs/screenshots/** · deps: T38 T39 T41 · status: todo
