@@ -75,9 +75,11 @@ let case   = box(len, 2 * (cav + 14), 100) |> move(x0, -(cav + 14), -40)
 let pockets = union([for k in 0..4: xcyl_at(2 * cav, k * sp - 41, k * sp + 41, 0, 0)])
 let journal_hole = xcyl_at(main_d + 0.6, x0 - 1, x1 + 1, 0, 0)
 let tunnel = xcyl_at(60, x0 - 1, x1 + 1, 0, zc)
-// (cut one feature at a time, in this order: the B-rep kernel handles that best)
+// (cut one feature at a time, in this order: the B-rep kernel handles that best. Measured in T42:
+// this order builds in about half the time of pockets-first and is the one that held across
+// repeated builds, because the bores go in while the body still has few faces)
 let block  = comp("block", union([bank_solid(half, 0.3), bank_solid(-half, 0.6), case])
-  - pockets - journal_hole - tunnel - bores(half, -off) - bores(-half, off)
+  - bores(half, -off) - pockets - bores(-half, off) - journal_hole - tunnel
   |> color("#7d8590") |> material("metal"))
 
 let pan_o = box(len, 2 * (cav + 14), 120) |> move(x0, -(cav + 14), -160)

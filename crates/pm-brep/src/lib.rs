@@ -8,8 +8,18 @@ mod build;
 mod mesh;
 mod step;
 
-/// Wall-clock cap on one `build` (truck booleans can be very slow on hard inputs).
-const BUILD_TIMEOUT: Duration = Duration::from_secs(20);
+/// Default wall-clock cap on one `build` (truck booleans can be very slow on hard inputs).
+const DEFAULT_TIMEOUT_SECS: f64 = 60.0;
+
+/// The cap on one `build`: `PARAMOD_BREP_TIMEOUT` seconds (a positive number), else 60.
+pub fn build_timeout() -> Duration {
+    let secs = std::env::var("PARAMOD_BREP_TIMEOUT")
+        .ok()
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .unwrap_or(DEFAULT_TIMEOUT_SECS);
+    Duration::from_secs_f64(secs.min(86_400.0))
+}
 
 fn panic_msg(e: &(dyn std::any::Any + Send)) -> String {
     e.downcast_ref::<&str>()
@@ -39,9 +49,9 @@ pub fn build(shape: &Shape) -> anyhow::Result<Brep> {
                 .unwrap_or_else(|e| Err(anyhow::anyhow!("B-rep kernel panicked: {}", panic_msg(&*e))));
             let _ = tx.send(r);
         })?;
-    match rx.recv_timeout(BUILD_TIMEOUT) {
+    match rx.recv_timeout(build_timeout()) {
         Ok(r) => Ok(Brep(Box::new(r?))),
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => anyhow::bail!("B-rep build timed out"),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => anyhow::bail!("B-rep build timed out after {:.0} s (PARAMOD_BREP_TIMEOUT sets the limit)", build_timeout().as_secs_f64()),
         Err(_) => anyhow::bail!("B-rep build thread died"),
     }
 }
