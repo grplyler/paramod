@@ -5,10 +5,13 @@ use crate::eval::Ev;
 use crate::value::*;
 use glam::DVec3;
 use pm_core::{
-    Body, Coupling, Diagnostic, Driver, Joint, JointKind, Load, Material, Mechanism, MotionStudy, Part, Scene, Span,
+    Body, Coupling, Diagnostic, Driver, Joint, JointKind, Load, StateLoad, Material, Mechanism, MotionStudy, Part, Scene, Span,
     StudyKind,
 };
 use std::collections::{BTreeSet, HashMap};
+
+/// Samples per period in a state-load table (`load .. by .. over ..`): 0.5 degrees over 720.
+pub const STATE_SAMPLES: usize = 1440;
 
 /// kg/m^3 when a solid has no `density(..)`.
 pub fn default_density(m: Material) -> f64 {
@@ -434,6 +437,51 @@ impl Ev {
         ok.then_some(out)
     }
 
+    /// Resolve a joint named in a motion statement; it must exist and have a value.
+    fn motion_joint(&mut self, mech: &Mechanism, je: &Expr, kw: &str) -> Option<usize> {
+        let jn = self.eval_str_at(je, "the joint name")?;
+        let Some(ji) = mech.joints.iter().position(|j| j.name == jn) else {
+            let have: Vec<&str> = mech.joints.iter().map(|j| j.name.as_str()).collect();
+            self.diags.push(Diagnostic::error(
+                format!("`{kw}`: mechanism \"{}\" has no joint \"{jn}\" (joints: {})", mech.name, have.join(", ")),
+                je.span,
+            ));
+            return None;
+        };
+        let jk = mech.joints[ji].kind;
+        if matches!(jk, JointKind::Fixed | JointKind::Ball) {
+            self.diags.push(Diagnostic::error(format!("`{kw}`: a {} joint (\"{jn}\") has no axis or value", kind_name(jk)), je.span));
+            return None;
+        }
+        Some(ji)
+    }
+
+    /// Sample `e` with `a` bound over one period `[0, period)` into `STATE_SAMPLES` evenly spaced values.
+    fn sample_state(&mut self, e: &Expr, period: f64, what: &str) -> Option<Vec<f64>> {
+        let mut out = Vec::with_capacity(STATE_SAMPLES);
+        self.push_scope();
+        let mut ok = true;
+        for k in 0..STATE_SAMPLES {
+            let a = k as f64 * period / STATE_SAMPLES as f64;
+            self.bind_local("a", V::Num(a));
+            let r = self.eval_num(e, what);
+            match self.report(r) {
+                Some(v) if v.is_finite() => out.push(v),
+                Some(_) => {
+                    self.diags.push(Diagnostic::error(format!("{what} is not a finite number at a = {a:.3}"), e.span));
+                    ok = false;
+                    break;
+                }
+                None => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        self.pop_scope();
+        ok.then_some(out)
+    }
+
     fn motion(&mut self, m: &MotionAst, scene: &mut Scene) {
         let (name, nspan) = (&m.name.0, m.name.1);
         if scene.motions.iter().any(|(_, s)| &s.name == name) {
@@ -505,7 +553,7 @@ impl Ev {
                         None => ok = false,
                     }
                 }
-                MItem::Drive { .. } | MItem::Load { .. } => {}
+                MItem::Drive { .. } | MItem::Load { .. } | MItem::StateLoad { .. } | MItem::Brake { .. } => {}
             }
         }
         if !ok {
@@ -555,43 +603,62 @@ impl Ev {
             return;
         }
         let mech = scene.mechanisms[mi].clone();
+        // Which statements already set a joint, per kind: 0 drive, 1 load, 2 state load, 3 brake.
+        let mut seen: Vec<(usize, u8)> = Vec::new();
         for (ks, it) in &m.items {
-            let (je, ve, is_drive) = match it {
-                MItem::Drive { joint, value } => (joint, value, true),
-                MItem::Load { joint, value } => (joint, value, false),
+            let (je, ve, slot, kw, by) = match it {
+                MItem::Drive { joint, value } => (joint, value, 0u8, "drive", None),
+                MItem::Load { joint, value } => (joint, value, 1, "load", None),
+                MItem::StateLoad { joint, by, over, value } => (joint, value, 2, "load", Some((by, over))),
+                MItem::Brake { joint, value } => (joint, value, 3, "brake", None),
                 _ => continue,
             };
-            let kw = if is_drive { "drive" } else { "load" };
-            let Some(jn) = self.eval_str_at(je, "the joint name") else { continue };
-            let Some(ji) = mech.joints.iter().position(|j| j.name == jn) else {
-                let have: Vec<&str> = mech.joints.iter().map(|j| j.name.as_str()).collect();
-                self.diags.push(Diagnostic::error(
-                    format!("`{kw}`: mechanism \"{}\" has no joint \"{jn}\" (joints: {})", mech.name, have.join(", ")),
-                    je.span,
-                ));
-                continue;
-            };
+            let Some(ji) = self.motion_joint(&mech, je, kw) else { continue };
+            let jn = mech.joints[ji].name.clone();
             let jk = mech.joints[ji].kind;
-            if matches!(jk, JointKind::Fixed | JointKind::Ball) {
-                self.diags.push(Diagnostic::error(format!("`{kw}`: a {} joint (\"{jn}\") has no axis to {kw}", kind_name(jk)), je.span));
+            if seen.contains(&(ji, slot)) {
+                let what = if slot == 2 { "`load .. by`".to_string() } else { format!("`{kw}`") };
+                self.diags.push(Diagnostic::error(format!("joint \"{jn}\" has two {what} lines"), *ks));
                 continue;
             }
-            let dup = if is_drive { study.drivers.iter().any(|d| d.joint == ji) } else { study.loads.iter().any(|d| d.joint == ji) };
-            if dup {
-                self.diags.push(Diagnostic::error(format!("joint \"{jn}\" has two `{kw}` lines"), *ks));
-                continue;
-            }
-            let Some(mut samples) = self.sample(ve, frames, fps, &format!("the `{kw}` value for \"{jn}\"")) else { continue };
-            if is_drive {
-                if mech.couplings.iter().any(|c| c.driven == ji) {
-                    self.diags.push(Diagnostic::warning(format!("joint \"{jn}\" is driven by a gear and by `drive`; the study is over-constrained"), *ks));
+            seen.push((ji, slot));
+            match slot {
+                0 | 1 => {
+                    let Some(mut samples) = self.sample(ve, frames, fps, &format!("the `{kw}` value for \"{jn}\"")) else { continue };
+                    if slot == 0 {
+                        if mech.couplings.iter().any(|c| c.driven == ji) {
+                            self.diags.push(Diagnostic::warning(format!("joint \"{jn}\" is driven by a gear and by `drive`; the study is over-constrained"), *ks));
+                        }
+                        if is_angular(jk) {
+                            samples.iter_mut().for_each(|v| *v = v.to_radians());
+                        }
+                        study.drivers.push(Driver { joint: ji, samples });
+                    } else {
+                        study.loads.push(Load { joint: ji, samples });
+                    }
                 }
-                if is_angular(jk) {
-                    samples.iter_mut().for_each(|v| *v = v.to_radians());
+                2 => {
+                    let (be, oe) = by.unwrap();
+                    let Some(bi) = self.motion_joint(&mech, be, "load .. by") else { continue };
+                    let bk = mech.joints[bi].kind;
+                    let Some(period) = self.eval_f(oe, "`over`") else { continue };
+                    if !(period.is_finite() && period > 0.0) {
+                        self.diags.push(Diagnostic::error("`over` must be a positive period (degrees for a revolute, length for a slider)", oe.span));
+                        continue;
+                    }
+                    let Some(table) = self.sample_state(ve, period, &format!("the `load` value for \"{jn}\"")) else { continue };
+                    let period = if is_angular(bk) { period.to_radians() } else { period };
+                    study.state_loads.push(StateLoad { joint: ji, by: bi, period, table });
                 }
-                study.drivers.push(Driver { joint: ji, samples });
-            } else {
-                study.loads.push(Load { joint: ji, samples });
+                _ => {
+                    let Some(c) = self.eval_f(ve, "the `brake` coefficient") else { continue };
+                    if !(c.is_finite() && c >= 0.0) {
+                        self.diags.push(Diagnostic::error("the `brake` coefficient must be a number >= 0 (N·m per rad/s, or N per unit/s)", ve.span));
+                        continue;
+                    }
+                    // pm_motion::damper convention: a state load on its own joint, period 0.
+                    study.state_loads.push(StateLoad { joint: ji, by: ji, period: 0.0, table: vec![c] });
+                }
             }
         }
         if kind == StudyKind::Kinematic && study.drivers.is_empty() && !mech.joints.is_empty() {

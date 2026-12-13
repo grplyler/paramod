@@ -72,3 +72,11 @@ pub fn driver_efforts(mech: &Mechanism, study: &MotionStudy, frames: &[MotionFra
         Err(_) => study.drivers.iter().map(|_| vec![0.0; frames.len()]).collect(),
     }
 }
+
+/// A speed-proportional load (a brake or damper) travels in `MotionStudy::state_loads` as a
+/// `StateLoad` on its own joint (`by == joint`) with `period == 0` and a one-entry table holding
+/// the coefficient `c` (N·s per model unit, or N·m·s/rad): the load is `-c * rate`. Readers that do
+/// not know the convention see `StateLoad::at` return 0 for it. Returns `c` for such an entry.
+pub fn damper(sl: &pm_core::StateLoad) -> Option<f64> {
+    (sl.period == 0.0 && sl.by == sl.joint && sl.table.len() == 1).then(|| sl.table[0])
+}

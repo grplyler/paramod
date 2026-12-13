@@ -8,7 +8,11 @@
 //! Joints are rapier impulse joints (loops are fine). Drivers are velocity motors with a position
 //! correction term, so they follow the prescribed value without drifting. Couplings (gears) are
 //! motors on the driven joint that follow the driver joint (one substep of lag). Loads are forces
-//! or torques along the joint axis, applied to body `b` with the reaction on `a`.
+//! or torques along the joint axis, applied to body `b` with the reaction on `a`. Time loads are
+//! sampled at the substep's time; state loads (`MotionStudy::state_loads`) are looked up from the
+//! measured value of their `by` joint every substep, so a crank under gas loads fires at its own
+//! angle; dampers (`pm_motion`'s convention: a state load on its own joint with period 0 and the
+//! coefficient as its one table entry) apply `-c * rate` from the joint's measured rate.
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use pm_core::glam::{DAffine3, DMat3, DQuat, DVec3};
@@ -121,6 +125,15 @@ fn validate(mech: &Mechanism, study: &MotionStudy, masses: &[MassProps], collide
             return bad("load samples are not finite");
         }
     }
+    for sl in &study.state_loads {
+        let ok = |j: usize| mech.joints.get(j).is_some_and(|j| has_value(j.kind));
+        if !ok(sl.joint) || !ok(sl.by) {
+            return bad(format!("state load on joint {} by joint {}: both must exist and have a value", sl.joint, sl.by));
+        }
+        if !sl.period.is_finite() || sl.period < 0.0 || sl.table.iter().any(|v| !v.is_finite()) {
+            return bad("state load period or table is not finite");
+        }
+    }
     for c in &mech.couplings {
         let ok = c.driver < mech.joints.len() && c.driven < mech.joints.len() && c.driver != c.driven && has_value(mech.joints[c.driver].kind) && has_value(mech.joints[c.driven].kind) && c.ratio.is_finite() && c.offset.is_finite();
         if !ok {
@@ -211,7 +224,6 @@ struct Jt {
     raw: f64,
     prev_value: f64,
     driver: Option<usize>,
-    load: Option<usize>,
     /// Joint value to rapier's units: metres per model unit for sliders, 1 otherwise.
     to_si: f64,
 }
@@ -307,13 +319,10 @@ fn run(mech: &Mechanism, study: &MotionStudy, masses: &[MassProps], colliders: &
             }
         }
         let handle = world.insert_impulse_joint(handles[j.a], handles[j.b], b.build());
-        jts.push(Jt { kind: j.kind, a: j.a, b: j.b, axis, ra: v32(o - pa), rb: v32(o - pb), handle, value: 0.0, raw: 0.0, prev_value: 0.0, driver: None, load: None, to_si });
+        jts.push(Jt { kind: j.kind, a: j.a, b: j.b, axis, ra: v32(o - pa), rb: v32(o - pb), handle, value: 0.0, raw: 0.0, prev_value: 0.0, driver: None, to_si });
     }
     for (i, dr) in study.drivers.iter().enumerate() {
         jts[dr.joint].driver = Some(i);
-    }
-    for (i, l) in study.loads.iter().enumerate() {
-        jts[l.joint].load = Some(i);
     }
     // Couplings drive joints that have no driver of their own.
     let couplings: Vec<_> = mech.couplings.iter().filter(|c| jts[c.driven].driver.is_none()).collect();
@@ -368,6 +377,9 @@ fn run(mech: &Mechanism, study: &MotionStudy, masses: &[MassProps], colliders: &
     frames.push(record(0.0, &world, &jts));
     let mut t = 0.0;
     let mut last_vel = vec![0.0; jts.len()];
+    let mut has_load = vec![false; jts.len()];
+    study.loads.iter().for_each(|l| has_load[l.joint] = true);
+    study.state_loads.iter().for_each(|l| has_load[l.joint] = true);
     for k in 1..nframes {
         for _ in 0..nsub {
             // Targets: prescribed joint values and their rates, then coupled joints.
@@ -389,9 +401,20 @@ fn run(mech: &Mechanism, study: &MotionStudy, masses: &[MassProps], colliders: &
                 b.reset_torques(false);
             }
             let pq = poses(&world);
+            // Every load on every joint this substep: time samples, state tables, dampers.
+            let mut fj = vec![0.0; jts.len()];
+            for l in &study.loads {
+                fj[l.joint] += sample(&l.samples, t, fps).0;
+            }
+            for sl in &study.state_loads {
+                fj[sl.joint] += match damper(sl) {
+                    Some(c) => -c * last_vel[sl.by],
+                    None => sl.at(jts[sl.by].value),
+                };
+            }
             for (ji, jt) in jts.iter().enumerate() {
-                if let Some(li) = jt.load {
-                    let (f, _) = sample(&study.loads[li].samples, t, fps);
+                if has_load[ji] {
+                    let f = fj[ji];
                     let axis_w = d_axis(pq[jt.a].1, jt.axis);
                     let apply = |world: &mut PhysicsWorld, body: usize, sign: f64| {
                         if Some(body) == mech.ground {
@@ -449,6 +472,11 @@ fn run(mech: &Mechanism, study: &MotionStudy, masses: &[MassProps], colliders: &
         frames.push(frame);
     }
     Ok(frames)
+}
+
+/// A damper encoded as a state load: on its own joint, period 0, the coefficient as the one entry.
+fn damper(sl: &pm_core::StateLoad) -> Option<f64> {
+    (sl.period == 0.0 && sl.by == sl.joint && sl.table.len() == 1).then(|| sl.table[0])
 }
 
 fn d_axis(q: DQuat, axis: DVec3) -> DVec3 {

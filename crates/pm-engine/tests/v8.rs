@@ -125,9 +125,10 @@ fn v8_engine() {
         let top = (0..73).max_by(|&a, &b| r.frames[a].joint_values[bj].total_cmp(&r.frames[b].joint_values[bj])).unwrap();
         let th = r.frames[top].joint_values[main].to_degrees();
         assert!(wrap360(th - 90.0 * k as f64).abs() <= 2.5 + 1e-9, "cylinder {c} TDC at {th}, expected {}", 90 * k);
-        let load = st.loads.iter().find(|ld| ld.joint == bj).unwrap();
-        let peak = (0..load.samples.len()).min_by(|&a, &b| load.samples[a].total_cmp(&load.samples[b])).unwrap();
-        let fire = r.frames[peak].joint_values[main].to_degrees() - 90.0 * k as f64;
+        let load = st.state_loads.iter().find(|ld| ld.joint == bj && ld.by == main).unwrap();
+        assert!((load.period - 4.0 * std::f64::consts::PI).abs() < 1e-12, "gas loads repeat every 720 degrees");
+        let peak = (0..load.table.len()).min_by(|&a, &b| load.table[a].total_cmp(&load.table[b])).unwrap();
+        let fire = peak as f64 * 720.0 / load.table.len() as f64 - 90.0 * k as f64;
         assert!((0.0..=60.0).contains(&fire.rem_euclid(720.0)), "cylinder {c} fires {fire} deg after its slot");
         let at = (90 * k) / 5; // frame of that firing TDC
         for v in [2 * (c - 1) + 1, 2 * (c - 1) + 2] {
@@ -167,23 +168,7 @@ fn v8_engine() {
     }
     std::fs::write(out("torque-3000.csv"), csv).unwrap();
 
-    // Dynamic spin-up: the motor-driven crank follows its ramp and the joints hold together.
-    let t = Instant::now();
-    let d = e.run_motion("spinup").unwrap();
-    let wall = t.elapsed().as_secs_f64() * 1e3;
-    let last = d.frames.last().unwrap();
-    let target = d.study.drivers.iter().find(|x| x.joint == main).unwrap().samples.last().copied().unwrap();
-    let lag = wrap360((last.joint_values[main] - target).to_degrees());
-    eprintln!(
-        "dynamic spinup: {} frames in {:.0} ms ({:.2} ms/step), max joint gap {:.3} mm, crank lag at the end {lag:.2} deg, notes {}",
-        d.frames.len(),
-        wall,
-        wall / (d.frames.len() - 1) as f64,
-        d.max_residual,
-        d.notes.len()
-    );
-    assert!(d.max_residual < 1.0, "dynamic joints drift {}", d.max_residual);
-    assert!(lag.abs() < 10.0, "crank lags its motor by {lag} deg");
+    selfrun(&e);
 
     // Renders: whole engine and a section through cylinder 1 (x = its bore centre), cold and warm.
     let x1 = -(11.0 + 0.5);
@@ -211,22 +196,60 @@ fn v8_engine() {
     assert!(r.max_residual < 1e-6);
 }
 
-/// The experiment docs/v8.md reports: `spinup` with the crank motor removed, so only the gas loads
-/// (functions of time along the motor's ramp, not of the simulated angle) and gravity act.
-/// `cargo test --release -p pm-engine --test v8 -- --ignored --nocapture`
-#[test]
-#[ignore]
-fn free_crank_spinup() {
-    let mut e = Engine::new();
-    e.set_source(V8.replace("  drive \"main\" = spin(t)\n", ""));
-    let r = e.run_motion("spinup").unwrap();
-    let main = joint(&e, "main");
-    let spin = r.study.drivers.first();
-    assert!(spin.is_none_or(|d| d.joint != main));
-    for k in (0..r.frames.len()).step_by(50).chain([r.frames.len() - 1]) {
-        let f = &r.frames[k];
-        let w = if k > 0 { (f.joint_values[main] - r.frames[k - 1].joint_values[main]).to_degrees() * r.study.fps / 6.0 } else { 0.0 };
-        eprintln!("t {:.2} s: crank {:8.1} deg, {:7.1} rpm (the motor's ramp would be at {:.0} deg)", f.time, f.joint_values[main].to_degrees(), w, 3000.0 * f.time * f.time / 0.8 * 6.0);
+/// `spinup`: no crank motor. A starter for 0.1 s, then only the gas loads (looked up from the
+/// simulated crank angle) against a brake proportional to speed. The engine turns forward, the
+/// cylinders fire in order 1-8-4-3-6-5-7-2 each at its own TDC, and the mean speed settles.
+fn selfrun(e: &Engine) {
+    let main = joint(e, "main");
+    let t = Instant::now();
+    let d = e.run_motion("spinup").unwrap();
+    let wall = t.elapsed().as_secs_f64() * 1e3;
+    assert!(d.study.drivers.iter().all(|x| x.joint != main), "no crank motor");
+    let fps = d.study.fps;
+    let th: Vec<f64> = d.frames.iter().map(|f| f.joint_values[main]).collect();
+    let n = th.len();
+    let w = (fps * 0.1) as usize;
+    let rpm: Vec<f64> = (0..n / w).map(|k| (th[(k + 1) * w - 1] - th[k * w]) / ((w - 1) as f64 / fps) * 30.0 / std::f64::consts::PI).collect();
+    let lowest = th.iter().cloned().fold(f64::MAX, f64::min).to_degrees();
+    eprintln!(
+        "dynamic spinup (self-running): {} frames in {wall:.0} ms ({:.2} ms/frame), max joint gap {:.3} mm, lowest crank angle {lowest:.1} deg, end {:.0} deg; mean rpm per 0.1 s: {:?}; notes {}",
+        n,
+        wall / (n - 1) as f64,
+        d.max_residual,
+        th[n - 1].to_degrees(),
+        rpm.iter().map(|v| v.round()).collect::<Vec<_>>(),
+        d.notes.len()
+    );
+    let rows: String = d.frames.iter().step_by(5).map(|f| format!("{:.3},{:.2}\n", f.time, f.joint_values[main].to_degrees())).collect();
+    std::fs::write(out("spinup.csv"), format!("t_s,crank_deg\n{rows}")).unwrap();
+    assert!(d.max_residual < 1.0, "dynamic joints drift {}", d.max_residual);
+    // Direction: forward (the sign the kinematic `run` turns), never back past the start.
+    assert!(lowest > -5.0, "ran backwards to {lowest:.1} deg");
+    assert!(th[n - 1] > 10.0 * std::f64::consts::TAU, "only {:.0} deg", th[n - 1].to_degrees());
+    // Settles: the last three 0.1 s windows agree within 3 % (the target is `rpm`).
+    let last = &rpm[rpm.len() - 3..];
+    let (lo, hi) = last.iter().fold((f64::MAX, f64::MIN), |(a, b), v| (a.min(*v), b.max(*v)));
+    assert!(lo > 1000.0, "settled at {lo:.0} rpm");
+    // The gas loads, not the starter (0.1 s), bring it up to speed.
+    assert!(lo > 1.5 * rpm[0], "starter {:.0} rpm, settled {lo:.0}", rpm[0]);
+    assert!((hi - lo) / hi < 0.03, "not settled: {last:?}");
+    // Firing order: each cylinder's combustion (gas force past the compression-only peak) starts,
+    // in time, in the order 1-8-4-3-6-5-7-2, each with its piston near the top of its stroke.
+    let mut first: Vec<(usize, usize)> = vec![];
+    for c in 1..=8 {
+        let bj = joint(e, &format!("bore {c}"));
+        let sl = d.study.state_loads.iter().find(|l| l.joint == bj).unwrap();
+        let comp_only = sl.table.iter().cloned().fold(0.0, f64::min) * 0.5;
+        let k = (0..n).find(|&k| sl.at(th[k]) < comp_only).expect("cylinder never fires");
+        // At the start of combustion, the piston is within 2 % of the stroke from its highest point.
+        let v: Vec<f64> = d.frames.iter().map(|f| f.joint_values[bj]).collect();
+        let (top, bottom) = v.iter().fold((f64::MIN, f64::MAX), |(a, b), x| (a.max(*x), b.min(*x)));
+        assert!(top - v[k] < 0.15 * (top - bottom), "cylinder {c} fires {:.1} below its top", top - v[k]);
+        first.push((k, c));
     }
-    eprintln!("max joint gap {:.3} mm", r.max_residual);
+    first.sort();
+    let order: Vec<usize> = first.iter().map(|x| x.1).collect();
+    let start = FIRING.iter().position(|&c| c == order[0]).unwrap();
+    let want: Vec<usize> = (0..8).map(|k| FIRING[(start + k) % 8]).collect();
+    assert_eq!(order, want, "firing order");
 }

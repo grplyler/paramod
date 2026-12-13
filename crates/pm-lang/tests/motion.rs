@@ -269,3 +269,45 @@ drawing "caste" { view front }
     assert_eq!(w.len(), 1, "{w:?}");
     assert!(w[0].contains("\"caste\""));
 }
+
+#[test]
+fn state_loads_brake_and_starter() {
+    let src = CRANK.replace(
+        "  drive \"main\" = 360 * rpm / 60 * t\n",
+        "  kind dynamic\n  load \"bore\" by \"main\" over 720 = if a < 30 then -1000 else 0\n  load \"main\" = if t < 0.1 then 5 else 0\n  brake \"main\" = 0.25\n  load \"pin\" by \"bore\" over 40 = a\n",
+    );
+    let s = eval(&src);
+    assert!(errors(&s).is_empty(), "{:?}", s.diagnostics);
+    let st = &s.motions[0].1;
+    assert_eq!(st.loads.len(), 1);
+    assert_eq!(st.loads[0].joint, 0);
+    assert_eq!(st.state_loads.len(), 3);
+    let gas = &st.state_loads[0];
+    assert_eq!((gas.joint, gas.by), (3, 0));
+    assert!((gas.period - 4.0 * std::f64::consts::PI).abs() < 1e-12, "720 degrees in radians");
+    assert_eq!(gas.table.len(), 1440);
+    assert_eq!(gas.at(10f64.to_radians()), -1000.0);
+    assert_eq!(gas.at(100f64.to_radians()), 0.0);
+    // periodic: one cycle later it fires again
+    assert_eq!(gas.at(730f64.to_radians()), -1000.0);
+    let brake = &st.state_loads[1];
+    assert_eq!((brake.joint, brake.by, brake.period, brake.table.clone()), (0, 0, 0.0, vec![0.25]));
+    let lin = &st.state_loads[2];
+    assert_eq!((lin.joint, lin.by, lin.period), (1, 3, 40.0));
+    assert!((lin.at(10.0) - 10.0).abs() < 1e-9);
+}
+
+#[test]
+fn state_load_errors() {
+    let bad = |line: &str| {
+        let s = eval(&CRANK.replace("  drive \"main\" = 360 * rpm / 60 * t\n", &format!("  drive \"main\" = 360 * rpm / 60 * t\n{line}\n")));
+        errors(&s).join("; ")
+    };
+    assert!(bad("  load \"bore\" by \"nope\" over 720 = 1").contains("no joint \"nope\""));
+    assert!(bad("  load \"bore\" by \"main\" over 0 = 1").contains("positive period"));
+    assert!(!bad("  load \"bore\" by \"main\" over 720 = 1 / (a - a)").is_empty());
+    assert!(bad("  load \"bore\" by \"main\" over 720 = 1\n  load \"bore\" by \"main\" over 720 = 2").contains("two `load .. by` lines"));
+    assert!(bad("  brake \"main\" = -1").contains(">= 0"));
+    // a time load and a state load on one joint are fine
+    assert_eq!(bad("  load \"bore\" by \"main\" over 720 = 1\n  load \"bore\" = 2"), "");
+}

@@ -251,3 +251,34 @@ fn bad_indices_are_errors() {
     let m = slider_crank();
     assert!(matches!(solve(&m, &[(7, 0.0)], None), Err(MotionError::BadIndex(_))));
 }
+
+#[test]
+fn state_loads_match_time_loads_and_brake_opposes_speed() {
+    // Two turns at 1 rev/s: a gas force that depends on crank angle over 720 degrees, given once as a
+    // time load and once as a state load, gives the same effort at every frame (angles unwrapped).
+    let m = slider_crank();
+    let fps = 360.0;
+    let gas = |a: f64| if a.rem_euclid(4.0 * PI) < PI / 2.0 { -1000.0 } else { 0.0 };
+    let mut s = study(vec![constant_speed(0, 2.0 * PI, fps, 2.0)], fps, 2.0);
+    let n = s.frames();
+    s.loads.push(Load { joint: 3, samples: (0..n).map(|i| gas(2.0 * PI * i as f64 / fps)).collect() });
+    let frames = run(&m, &s).unwrap();
+    assert!((frames[n - 1].joint_values[0] - 4.0 * PI).abs() < 1e-9, "crank angle is unwrapped");
+    let masses = [MassProps { mass: 0.0, com: DVec3::ZERO, inertia: DMat3::ZERO }; 4];
+    let by_time = driver_efforts(&m, &s, &frames, &masses, 0.001);
+    let table: Vec<f64> = (0..1440).map(|k| gas(k as f64 * 4.0 * PI / 1440.0)).collect();
+    let mut s2 = s.clone();
+    s2.loads.clear();
+    s2.state_loads.push(pm_core::StateLoad { joint: 3, by: 0, period: 4.0 * PI, table });
+    let by_state = driver_efforts(&m, &s2, &frames, &masses, 0.001);
+    for i in [10usize, 80, 300, 400, 600] {
+        assert!((by_time[0][i] - by_state[0][i]).abs() < 1e-6, "frame {i}: {} vs {}", by_time[0][i], by_state[0][i]);
+    }
+    // A brake of 0.5 N·m per rad/s at 2 pi rad/s: the driver supplies +pi N·m.
+    let mut s3 = s.clone();
+    s3.loads.clear();
+    s3.state_loads.push(pm_core::StateLoad { joint: 0, by: 0, period: 0.0, table: vec![0.5] });
+    assert_eq!(crate::damper(&s3.state_loads[0]), Some(0.5));
+    let eff = driver_efforts(&m, &s3, &frames, &masses, 0.001);
+    assert!((eff[0][100] - PI).abs() < 1e-6, "{}", eff[0][100]);
+}

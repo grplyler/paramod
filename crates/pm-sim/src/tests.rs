@@ -224,3 +224,26 @@ fn concave_body_is_decomposed_and_rests() {
     let f = simulate(&mech, &study(1.5, 60.0), &masses, &[vec![&ground], vec![&ell]], &opts).unwrap();
     assert!(f.last().unwrap().bodies[1].translation.length() < 5e-3, "{:?}", f.last().unwrap().bodies[1].translation);
 }
+
+/// A wheel on an axle: a state load that pushes only over the first half turn of every turn, and
+/// a brake. The wheel runs forward, and settles where the brake absorbs the mean torque:
+/// mean torque T/2 = c * omega, 1 / 0.04 = 25 rad/s.
+#[test]
+fn state_load_and_brake_settle() {
+    use pm_core::StateLoad;
+    let mech = Mechanism { bodies: vec![body("ground"), body("wheel")], ground: Some(0), joints: vec![rev("axle", 0, 1, DVec3::ZERO, DVec3::Y)], ..Default::default() };
+    let inertia = DMat3::from_diagonal(DVec3::new(0.01, 0.02, 0.01));
+    let masses = [MassProps { mass: 1.0, com: DVec3::ZERO, inertia: DMat3::IDENTITY }, MassProps { mass: 1.0, com: DVec3::ZERO, inertia }];
+    let tau = std::f64::consts::TAU;
+    let push = StateLoad { joint: 0, by: 0, period: tau, table: (0..360).map(|k| if k < 180 { 2.0 } else { 0.0 }).collect() };
+    let brake = StateLoad { joint: 0, by: 0, period: 0.0, table: vec![0.04] };
+    let mut st = study(4.0, 200.0);
+    st.gravity = DVec3::ZERO;
+    st.state_loads = vec![push, brake];
+    let opts = SimOptions { unit_m: 1.0, contacts: false, ..Default::default() };
+    let f = simulate(&mech, &st, &masses, &[vec![], vec![]], &opts).unwrap();
+    let v: Vec<f64> = f.iter().map(|f| f.joint_values[0]).collect();
+    assert!(v.windows(2).all(|w| w[1] >= w[0] - 1e-9), "turned backwards");
+    let omega = (v[800] - v[600]) / 1.0;
+    assert!((omega - 25.0).abs() / 25.0 < 0.03, "settled at {omega} rad/s, expected 25");
+}

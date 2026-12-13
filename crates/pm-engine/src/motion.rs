@@ -240,7 +240,9 @@ impl Engine {
                         colliders[bi].push(&pm.mesh);
                     }
                 }
-                let opts = pm_sim::SimOptions { unit_m: um, ..Default::default() };
+                // Sub-steps of at most 1/16000 s: impulse joints under kN gas loads open up ~1/substeps^2.
+                let substeps = (16000.0 / st.fps.max(1.0)).ceil().clamp(8.0, 64.0) as u32;
+                let opts = pm_sim::SimOptions { unit_m: um, substeps, ..Default::default() };
                 let frames = pm_sim::simulate(mech, st, &masses, &colliders, &opts).map_err(|e| anyhow::anyhow!("{e}"))?;
                 (frames, vec![])
             }

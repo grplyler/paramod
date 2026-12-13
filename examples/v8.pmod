@@ -174,14 +174,14 @@ motion "run" {
   duration 120 / rpm
   fps min(1000, rpm * 72 / 60)
   drive "main" = crank(t)
-  load "bore 1" = gas(crank(t), 0)
-  load "bore 2" = gas(crank(t), 1)
-  load "bore 3" = gas(crank(t), 2)
-  load "bore 4" = gas(crank(t), 3)
-  load "bore 5" = gas(crank(t), 4)
-  load "bore 6" = gas(crank(t), 5)
-  load "bore 7" = gas(crank(t), 6)
-  load "bore 8" = gas(crank(t), 7)
+  load "bore 1" by "main" over 720 = gas(a, 0)
+  load "bore 2" by "main" over 720 = gas(a, 1)
+  load "bore 3" by "main" over 720 = gas(a, 2)
+  load "bore 4" by "main" over 720 = gas(a, 3)
+  load "bore 5" by "main" over 720 = gas(a, 4)
+  load "bore 6" by "main" over 720 = gas(a, 5)
+  load "bore 7" by "main" over 720 = gas(a, 6)
+  load "bore 8" by "main" over 720 = gas(a, 7)
   drive "valve 1" = lift(crank(t), 0, 0)
   drive "valve 2" = lift(crank(t), 0, 1)
   drive "valve 3" = lift(crank(t), 1, 0)
@@ -200,41 +200,45 @@ motion "run" {
   drive "valve 16" = lift(crank(t), 7, 1)
 }
 
-// Rigid-body dynamics (rapier): the crank is a motor that ramps from rest to `rpm` over the study,
-// with gravity, the firing loads and the valve lift following that same crank angle.
-let spin_t = 0.4
-fn spin(t) = 360 * rpm / 60 * t * t / (2 * spin_t)
+// Rigid-body dynamics (rapier), no crank motor: the engine runs by itself. Every gas load is looked
+// up from the simulated crank angle (`by "main"`), so each cylinder fires when its own piston comes
+// up on compression. A starter turns it for the first 0.1 s; a brake proportional to crank speed
+// (a dynamometer) absorbs the work, so it settles where the mean gas torque (about 320 N·m) equals
+// the brake torque: near `rpm`. Valves stay shut here: lift is a function of the crank angle, and a
+// drive can only follow time (see docs/v8.md).
+let brake_c = 320 / (rpm * pi / 30)         // N·m per rad/s
 motion "spinup" {
   mechanism "engine"
   kind dynamic
-  duration spin_t
+  duration 1.5
   fps 1000
   gravity [0, 0, -9.81]
-  drive "main" = spin(t)
-  load "bore 1" = gas(spin(t), 0)
-  load "bore 2" = gas(spin(t), 1)
-  load "bore 3" = gas(spin(t), 2)
-  load "bore 4" = gas(spin(t), 3)
-  load "bore 5" = gas(spin(t), 4)
-  load "bore 6" = gas(spin(t), 5)
-  load "bore 7" = gas(spin(t), 6)
-  load "bore 8" = gas(spin(t), 7)
-  drive "valve 1" = lift(spin(t), 0, 0)
-  drive "valve 2" = lift(spin(t), 0, 1)
-  drive "valve 3" = lift(spin(t), 1, 0)
-  drive "valve 4" = lift(spin(t), 1, 1)
-  drive "valve 5" = lift(spin(t), 2, 0)
-  drive "valve 6" = lift(spin(t), 2, 1)
-  drive "valve 7" = lift(spin(t), 3, 0)
-  drive "valve 8" = lift(spin(t), 3, 1)
-  drive "valve 9" = lift(spin(t), 4, 0)
-  drive "valve 10" = lift(spin(t), 4, 1)
-  drive "valve 11" = lift(spin(t), 5, 0)
-  drive "valve 12" = lift(spin(t), 5, 1)
-  drive "valve 13" = lift(spin(t), 6, 0)
-  drive "valve 14" = lift(spin(t), 6, 1)
-  drive "valve 15" = lift(spin(t), 7, 0)
-  drive "valve 16" = lift(spin(t), 7, 1)
+  load "main" = if t < 0.1 then 150 else 0
+  brake "main" = brake_c
+  load "bore 1" by "main" over 720 = gas(a, 0)
+  load "bore 2" by "main" over 720 = gas(a, 1)
+  load "bore 3" by "main" over 720 = gas(a, 2)
+  load "bore 4" by "main" over 720 = gas(a, 3)
+  load "bore 5" by "main" over 720 = gas(a, 4)
+  load "bore 6" by "main" over 720 = gas(a, 5)
+  load "bore 7" by "main" over 720 = gas(a, 6)
+  load "bore 8" by "main" over 720 = gas(a, 7)
+  drive "valve 1" = 0
+  drive "valve 2" = 0
+  drive "valve 3" = 0
+  drive "valve 4" = 0
+  drive "valve 5" = 0
+  drive "valve 6" = 0
+  drive "valve 7" = 0
+  drive "valve 8" = 0
+  drive "valve 9" = 0
+  drive "valve 10" = 0
+  drive "valve 11" = 0
+  drive "valve 12" = 0
+  drive "valve 13" = 0
+  drive "valve 14" = 0
+  drive "valve 15" = 0
+  drive "valve 16" = 0
 }
 
 // For watching: the same cycle slowed to 30 rpm (720 degrees in 4 s, 5 degree frames).

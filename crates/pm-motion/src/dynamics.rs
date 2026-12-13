@@ -148,14 +148,29 @@ pub(crate) fn efforts(m: &Model, study: &MotionStudy, frames: &[MotionFrame], ma
                 out[d][i] += force.dot(dv) + torque.dot(w(fv));
             }
         }
+        // Loads along joints: time samples, state tables (looked up at this frame's joint
+        // values) and dampers (rate of the joint from neighbouring frames).
+        let mut jl: Vec<(usize, f64)> = Vec::new();
         for load in &study.loads {
-            if load.joint >= m.joints.len() || load.samples.is_empty() {
+            if load.joint < m.joints.len() && !load.samples.is_empty() {
+                jl.push((load.joint, load.samples[i.min(load.samples.len() - 1)]));
+            }
+        }
+        for sl in &study.state_loads {
+            if sl.joint >= m.joints.len() || sl.by >= frame.joint_values.len() {
                 continue;
             }
-            let jf = &m.joints[load.joint];
-            let val = m.value(load.joint, &st);
+            if let Some(c) = crate::damper(sl) {
+                let s: Vec<f64> = frames.iter().map(|f| f.joint_values.get(sl.by).copied().unwrap_or(0.0)).collect();
+                jl.push((sl.joint, -c * rates(&s, i, dt).0));
+            } else {
+                jl.push((sl.joint, sl.at(frame.joint_values[sl.by])));
+            }
+        }
+        for (lj, f) in jl {
+            let jf = &m.joints[lj];
+            let val = m.value(lj, &st);
             let k = if jf.kind == JointKind::Slider { unit_m } else { 1.0 };
-            let f = load.samples[i.min(load.samples.len() - 1)];
             for d in 0..nd {
                 let dot = |s: Option<usize>, g: &V6| s.map_or(0.0, |s| (0..6).map(|c| g[c] * f0[d][s][c]).sum::<f64>());
                 let dval = dot(m.slot[jf.a], &val.ga) + dot(m.slot[jf.b], &val.gb);
@@ -170,3 +185,4 @@ pub(crate) fn efforts(m: &Model, study: &MotionStudy, frames: &[MotionFrame], ma
     }
     out
 }
+

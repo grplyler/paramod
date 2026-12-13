@@ -375,16 +375,28 @@ impl Parser {
             if self.eat(&T::RBrace) {
                 break;
             }
-            let (w, ws) = self.ident("a motion statement (mechanism, duration, fps, drive, load, kind, gravity)")?;
+            let (w, ws) = self.ident("a motion statement (mechanism, duration, fps, drive, load, brake, kind, gravity)")?;
             let it = match w.as_str() {
                 "mechanism" => MItem::Mechanism(self.expr()?),
                 "duration" => MItem::Duration(self.expr()?),
                 "fps" => MItem::Fps(self.expr()?),
-                "drive" | "load" => {
+                "drive" | "load" | "brake" => {
                     let joint = self.expr()?;
+                    let by = if w == "load" && self.eat_word("by") {
+                        let by = self.expr()?;
+                        self.expect_word("over")?;
+                        Some((by, self.expr()?))
+                    } else {
+                        None
+                    };
                     self.expect(&T::Eq)?;
                     let value = self.expr()?;
-                    if w == "drive" { MItem::Drive { joint, value } } else { MItem::Load { joint, value } }
+                    match (w.as_str(), by) {
+                        ("drive", _) => MItem::Drive { joint, value },
+                        ("brake", _) => MItem::Brake { joint, value },
+                        (_, Some((by, over))) => MItem::StateLoad { joint, by, over, value },
+                        _ => MItem::Load { joint, value },
+                    }
                 }
                 "kind" => MItem::Kind(self.ident("kinematic or dynamic")?),
                 "gravity" => {
@@ -392,7 +404,7 @@ impl Parser {
                 }
                 _ => {
                     return Err(PErr(
-                        format!("unknown motion statement `{w}` (mechanism, duration, fps, drive, load, kind, gravity)"),
+                        format!("unknown motion statement `{w}` (mechanism, duration, fps, drive, load, brake, kind, gravity)"),
                         ws,
                     ));
                 }

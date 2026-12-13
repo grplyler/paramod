@@ -148,6 +148,10 @@ pub enum MItem {
     Drive { joint: Expr, value: Expr },
     /// `load <joint name> = <expr in t>`
     Load { joint: Expr, value: Expr },
+    /// `load <joint> by <joint> over <period> = <expr in a>`: a load that follows joint `by`'s value.
+    StateLoad { joint: Expr, by: Expr, over: Expr, value: Expr },
+    /// `brake <joint> = <coefficient>`: a load of `-coefficient * rate` along the joint.
+    Brake { joint: Expr, value: Expr },
     Kind(NameRef),
     /// `gravity [x, y, z]`; `None` is `gravity off`.
     Gravity(Option<Expr>),
