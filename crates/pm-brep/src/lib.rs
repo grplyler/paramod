@@ -56,6 +56,18 @@ pub fn build(shape: &Shape) -> anyhow::Result<Brep> {
     }
 }
 
+/// The exact solid moved by `xf` (no boolean is redone, so it is cheap). `None` when the transform is
+/// degenerate or the kernel panics. Used to export a placed instance of an already built definition.
+pub fn place(brep: &Brep, xf: &glam::DAffine3) -> Option<Brep> {
+    let bodies = brep.0.downcast_ref::<Vec<build::Body>>()?;
+    let moved = catch_unwind(AssertUnwindSafe(|| {
+        bodies.iter().map(|b| build::place_body(b, xf)).collect::<anyhow::Result<Vec<_>>>()
+    }))
+    .ok()?
+    .ok()?;
+    Some(Brep(Box::new(moved)))
+}
+
 /// Tessellate to `tolerance` (model units). `Mesh::edges` holds the B-rep edges.
 pub fn tessellate(brep: &Brep, tolerance: f64) -> Mesh {
     let Some(bodies) = brep.0.downcast_ref::<Vec<build::Body>>() else { return Mesh::default() };

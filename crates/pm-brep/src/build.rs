@@ -5,8 +5,9 @@ use pm_core::{Path2, Profile, Seg2, Shape};
 use std::f64::consts::{PI, TAU};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use truck_modeling::{
-    Matrix4, Point3, Rad, Shell, ShellCondition, Solid, Vector3, Wire, builder,
+    Curve, Matrix4, Point3, Rad, Shell, ShellCondition, Solid, Surface, Vector3, Wire, builder,
 };
+use truck_modeling::{Transformed, Transform};
 
 /// One closed solid plus a conservative axis-aligned box (used to skip booleans between
 /// disjoint bodies, which truck-shapeops handles poorly).
@@ -171,12 +172,55 @@ fn mat4(m: &DAffine3) -> Matrix4 {
     )
 }
 
+/// Largest scale factor of the linear part of `m` (its spectral norm), by power iteration.
+fn linear_scale(m: &DAffine3) -> f64 {
+    let a = m.matrix3;
+    let ata = a.transpose() * a;
+    let mut v = DVec3::new(1.0, 0.7, 0.4).normalize();
+    let mut l = 0.0;
+    for _ in 0..40 {
+        let w = ata * v;
+        l = w.length();
+        if l < 1e-300 {
+            break;
+        }
+        v = w / l;
+    }
+    l.sqrt()
+}
+
+/// `builder::transformed` for a solid, with its own transform of intersection curves. Truck's
+/// scales the curve tolerance by the 4x4 operator norm (a quartic eigenvalue solve) of the matrix
+/// *including its translation*, and that solver does not terminate for some translations (the
+/// caster example's fork moved to y = 365 never returns), so a placed instance hung until the
+/// B-rep cap. Only the tolerance needs a scale, and the linear part's scale is the right one.
+fn transform_solid(solid: &Solid, m: &DAffine3) -> Solid {
+    let mat = mat4(m);
+    let scale = linear_scale(m);
+    solid.mapped(
+        &move |pt: &Point3| mat.transform_point(*pt),
+        &move |c: &Curve| match c {
+            Curve::IntersectionCurve(ic) => {
+                let mut ic = ic.clone();
+                let e = ic.editor();
+                e.surface0.transform_by(mat);
+                e.surface1.transform_by(mat);
+                e.leader.transform_by(mat);
+                *e.tol *= scale;
+                Curve::IntersectionCurve(ic)
+            }
+            c => c.transformed(mat),
+        },
+        &move |s: &Surface| s.transformed(mat),
+    )
+}
+
 fn transform(b: &Body, m: &DAffine3) -> Result<Body> {
     let det = m.matrix3.determinant();
     if !det.is_finite() || det.abs() < 1e-12 {
         bail!("degenerate transform");
     }
-    let mut solid = builder::transformed(&b.solid, mat4(m));
+    let mut solid = transform_solid(&b.solid, m);
     if det < 0.0 {
         solid.not();
     }
@@ -192,6 +236,11 @@ fn transform(b: &Body, m: &DAffine3) -> Result<Body> {
         hi = hi.max(p);
     }
     Ok(Body { solid, lo, hi })
+}
+
+/// A body moved by `m` (the same step `Shape::Transform` takes inside a build).
+pub(crate) fn place_body(b: &Body, m: &DAffine3) -> Result<Body> {
+    transform(b, m)
 }
 
 fn tol_for(a: &Body, b: &Body) -> f64 {

@@ -277,11 +277,15 @@ impl Engine {
                         p
                     })
                     .collect();
+                // Move the definition's cached exact solid; never rebuild it (a rebuild redoes every
+                // boolean, once per instance, and can wait out the whole B-rep cap each time).
                 let placed: Vec<Option<pm_brep::Brep>> = self
                     .insts
                     .iter()
-                    .zip(&named)
-                    .map(|(i, p)| if i.def.brep.is_some() && !i.is_identity() { pm_brep::build(&p.shape).ok() } else { None })
+                    .map(|i| match &i.def.brep {
+                        Some(b) if !i.is_identity() => pm_brep::place(b, &i.xf),
+                        _ => None,
+                    })
                     .collect();
                 let parts: Vec<pm_brep::StepPart> = named
                     .iter()

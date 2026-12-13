@@ -162,3 +162,23 @@ fn default_sheet_is_letter_and_settable_but_explicit_sheet_wins() {
     let r = tools::call(&sh, "render_drawing", &json!({"sheet_size": "bogus"}));
     assert!(r.is_error);
 }
+
+/// T44: STEP export of the caster cart reuses the cached exact solids and moves them. It used to
+/// rebuild every placed instance, and truck's transform of an intersection curve never returned
+/// for the forks at y = 365 (a quartic eigenvalue solve), so each wait ran out the B-rep cap.
+#[test]
+fn step_export_of_placed_instances_is_quick() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut e = Engine::new();
+        e.set_source(include_str!("../../../examples/caster.pmod"));
+        let t = std::time::Instant::now();
+        let step = e.export(ExportFormat::Step, None).map(|b| String::from_utf8_lossy(&b).to_string());
+        let _ = tx.send((step, t.elapsed().as_secs_f64()));
+    });
+    let (step, secs) = rx.recv_timeout(std::time::Duration::from_secs(30)).expect("STEP export of the caster hung");
+    let step = step.unwrap();
+    assert!(step.contains("ISO-10303"), "not a STEP file");
+    assert!(step.matches("MANIFOLD_SOLID_BREP").count() >= 17, "placed instances must stay exact solids");
+    assert!(secs < 20.0, "STEP export took {secs:.1} s");
+}

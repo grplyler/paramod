@@ -26,6 +26,16 @@ instance in an assembly is named by its path (`table/leg 1`). Drawings run `pm_d
 view, `pm_sheet::layout` per drawing, then `to_svg` / `to_pdf`. A model with no `drawing` block gets
 a default sheet (front, top, right, iso). PNG uses `pm_render`.
 
+B-rep time cap: one `pm_brep::build` (one definition, not the whole model) is abandoned after
+`PARAMOD_BREP_TIMEOUT` seconds (a positive number, default 60); the definition then falls back to
+the SDF mesher and its STEP is faceted. The V8 block needs about 14 s in release, so the default
+leaves headroom for slower machines. The cap is per build call, so a shape that times out costs the
+whole cap once at mesh time. An export never calls `build`: an instance placed away from the origin
+is the definition's cached exact solid moved with `pm_brep::place` (no boolean is redone), and a
+definition that already fell back stays faceted. pm-brep does not use truck's own transform
+of an intersection curve, which scales its tolerance with a 4x4 eigenvalue solve that never returns
+for some translations (the caster fork at y = 365 hung, so each of two instances waited out the cap).
+
 Sheet size: a drawing without a `sheet` line uses the engine's default, Letter (8.5 x 11 in
 landscape). Change it with `Engine::set_default_sheet(SheetSize)` (`default_sheet()` reads it),
 `pm build --sheet <name>`, or the optional `sheet_size` argument of the `render_drawing` and `export`
