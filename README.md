@@ -128,10 +128,17 @@ For the in-app chat, set `ANTHROPIC_API_KEY`.
 
 - Only tested on macOS.
 - Fillets, shells and smooth blends export as faceted STEP; most other shapes export exactly.
-- There is no licence file yet, so no licence is granted for now.
 
 The full list is in [known limits](docs/limits.md).
 
 ## Docs
 
 [Pmod language](docs/lang.md) · [Motion](docs/motion.md) · [Section view](docs/section.md) · [Drawing editor](docs/drawing-editor.md) · [3D navigation](docs/navigation.md) · [Engine and MCP tools](docs/engine.md) · [Architecture](docs/architecture.md) · [The V8](docs/v8.md)
+
+## Contributing
+
+See the [contributing guide](CONTRIBUTING.md).
+
+## License
+
+[Apache License 2.0](LICENSE)

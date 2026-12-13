@@ -35,4 +35,3 @@
 - **GUI automation is synthetic.** `./run.sh selftest` drives the real window with injected mouse,
   key and scroll events and screenshots only the paramod window; it is not a substitute for use on
   a real desk.
-- No licence file yet, so no licence is granted for now.

@@ -5,7 +5,7 @@ members = ["crates/*"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-license = "MIT"
+license = "Apache-2.0"
 
 # Shared deps only. A crate's private deps (truck, wgpu, rmcp, gpui, ...) go in that crate's own Cargo.toml.
 [workspace.dependencies]
