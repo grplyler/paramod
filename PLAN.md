@@ -125,14 +125,14 @@ gate: cargo build --workspace && cargo test --workspace --exclude pm-app && for 
 - [x] README (written by T31; keep its structure and tone): add the new examples to the gallery and update the assemblies/imports sections to match what shipped
 - [x] check: for f in examples/*.pmod; do cargo run -q -p pm-cli -- check "$f" || exit 1; done
 
-### T29 app-qa-2 · p:8 · m:sonnet · reads: sketch-ui · owns: crates/pm-app/**, docs/screenshots.html, docs/screenshots/** · deps: T25 T26 T30 · status: doing:T29
-- [ ] Extend `--selftest` to drive for real: new sketch, draw a rectangle and a circle, constrain and dimension them with a param expression until fully constrained, finish, extrude as a new part, change the param and see the part follow; parameters add/rename/delete; assembly tree expand, hide, isolate, select
-- [ ] Fix what it finds; say plainly which steps were seen working and which were not
-- [ ] Drawings tab: sheet-size selector (Letter default, A4, A3, A2, A1, Tabloid, ArchC, ArchD) bound to `Engine::set_default_sheet`, remembered in ~/.config/paramod/settings.toml
-- [ ] Add sketch-mode and assembly screenshots (window only) to docs/screenshots.html and docs/screenshots/
-- [ ] From T26's report: re-run the full selftest and fix what fails, including `export svg` writing 0 bytes; drive the live sketch loop (edit in the canvas → source updates → model rebuilds) and confirm Extrude with Join changes the mesh, not only the source; fix `sketch_drag_moves_free_geometry_and_respects_constraints` if it still fails
-- [ ] From T25's report: call `SketchEditor::set_param_values` after every rebuild (workspace/tools.rs calls `set_params`, so typed expressions evaluate with every param as 1); drive the Dimension tool and a double-click dimension edit with real mouse input
-- [ ] check: cargo build -p pm-app && cargo test -p pm-app
+### T29 app-qa-2 · p:8 · m:sonnet · reads: sketch-ui · owns: crates/pm-app/**, docs/screenshots.html, docs/screenshots/** · deps: T25 T26 T30 · status: done
+- [x] Extend `--selftest` to drive for real: new sketch, draw a rectangle and a circle, constrain and dimension them with a param expression until fully constrained, finish, extrude as a new part, change the param and see the part follow; parameters add/rename/delete; assembly tree expand, hide, isolate, select
+- [x] Fix what it finds; say plainly which steps were seen working and which were not
+- [x] Drawings tab: sheet-size selector (Letter default, A4, A3, A2, A1, Tabloid, ArchC, ArchD) bound to `Engine::set_default_sheet`, remembered in ~/.config/paramod/settings.toml
+- [x] Add sketch-mode and assembly screenshots (window only) to docs/screenshots.html and docs/screenshots/
+- [x] From T26's report: re-run the full selftest and fix what fails, including `export svg` writing 0 bytes; drive the live sketch loop (edit in the canvas → source updates → model rebuilds) and confirm Extrude with Join changes the mesh, not only the source; fix `sketch_drag_moves_free_geometry_and_respects_constraints` if it still fails
+- [x] From T25's report: call `SketchEditor::set_param_values` after every rebuild (workspace/tools.rs calls `set_params`, so typed expressions evaluate with every param as 1); drive the Dimension tool and a double-click dimension edit with real mouse input
+- [x] check: cargo build -p pm-app && cargo test -p pm-app
 
 ## Phase 7 Motion kernel
 gate: cargo test --workspace --exclude pm-app
@@ -166,22 +166,23 @@ gate: cargo test --workspace --exclude pm-app
 ## Phase 8 Motion in the product
 gate: cargo build --workspace && cargo test --workspace --exclude pm-app
 
-### T37 engine-motion · p:6 · m:sonnet · reads: motion, section, engine · owns: crates/pm-engine/**, crates/pm-cli/** · deps: T33 T34 T35 T36 · status: todo
-- [ ] Wire docs/motion.md "Engine API": part-to-body map, mass properties, `run_motion` (pm-motion for kinematic, pm-sim for dynamic) cached per revision, `pose`, per-part transforms
-- [ ] `render_png` variants with motion time and section plane; agent tools `list_mechanisms`, `run_motion`, extended `render_view`; docs/engine.md in step
-- [ ] CLI `pm motion` (frames, optional GIF), `pm bench`, `pm build --section`
-- [ ] check: cargo test -p pm-engine
+### T37 engine-motion · p:6 · m:sonnet · reads: motion, section, engine · owns: crates/pm-engine/**, crates/pm-cli/** · deps: T33 T34 T35 T36 · status: done
+- [x] Wire docs/motion.md "Engine API": part-to-body map, mass properties, `run_motion` (pm-motion for kinematic, pm-sim for dynamic) cached per revision, `pose`, per-part transforms
+- [x] `render_png` variants with motion time and section plane; agent tools `list_mechanisms`, `run_motion`, extended `render_view`; docs/engine.md in step
+- [x] CLI `pm motion` (frames, optional GIF), `pm bench`, `pm build --section`
+- [x] check: cargo test -p pm-engine
 
-### T38 app-motion · p:6 · m:sonnet · reads: motion, section · owns: crates/pm-app/** · deps: T37 T29 · status: todo
+### T38 app-motion · p:6 · m:sonnet · reads: motion, section · owns: crates/pm-app/** · deps: T37 T29 · status: doing:T38
 - [ ] Motion tab per docs/motion.md (study selector, play/pause/loop/speed, scrub bar, joint list with drag-to-pose, plot); playback pushes per-part transforms to the viewport at display rate without re-meshing
 - [ ] Section controls in the viewport overlay per docs/section.md, live while dragging and during playback
 - [ ] Extend `--selftest`: play a study, scrub, drag a joint, toggle the section on each axis; window-only screenshots
+- [ ] From earlier reports: cap the Parts tree's height (it pushes Sketches and Parameters off-screen on the table and cart); skip the duplicate last frame when looping; drag-to-pose drives the crank-type joints via `pose_from` with the previous frame as the guess; check that section hatch direction really alternates between neighbouring parts
 - [ ] check: cargo build -p pm-app && cargo test -p pm-app
 
 ## Phase 9 V8 benchmark
 gate: cargo run -q --release -p pm-cli -- bench examples/v8.pmod
 
-### T39 v8 · p:6 · m:opus · reads: lang, motion · owns: examples/v8.pmod, examples/v8/**, docs/v8.md, crates/pm-engine/tests/v8.rs · deps: T37 · status: todo
+### T39 v8 · p:6 · m:opus · reads: lang, motion · owns: examples/v8.pmod, examples/v8/**, docs/v8.md, crates/pm-engine/tests/v8.rs · deps: T37 · status: doing:T39
 - [ ] `examples/v8.pmod`: a parametric 90 degree cross-plane V8 as an assembly (block with eight bores, crankshaft with four throws and counterweights, eight rods, eight pistons with pins, camshaft with lobes, sixteen valves, flywheel), params for bore, stroke, rod length, bank angle, deck height, rpm; shared definitions so it meshes once per component
 - [ ] Mechanism: main, pin, wrist and bore joints for all eight cylinders, cam geared 2:1 to the crank, valve lift driven from cam angle; motion study "run" at `rpm` with a firing-order gas-pressure load on each piston, plus a dynamic study that spins up from the loads
 - [ ] Test (crates/pm-engine/tests/v8.rs): mobility is 1; every piston's travel equals the stroke and matches the slider-crank formula; TDC order follows the firing order; no loop residual above 1e-6; changing `stroke` moves every piston's travel
