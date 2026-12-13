@@ -546,6 +546,7 @@ impl Ev {
             fps,
             drivers: Vec::new(),
             loads: Vec::new(),
+            state_loads: Vec::new(),
             gravity: gravity.unwrap_or(if kind == StudyKind::Dynamic { DVec3::new(0.0, 0.0, -9.81) } else { DVec3::ZERO }),
         };
         let frames = study.frames();

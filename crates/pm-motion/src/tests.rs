@@ -12,7 +12,7 @@ fn joint(name: &str, kind: JointKind, a: usize, b: usize, origin: DVec3, axis: D
 }
 
 fn study(drivers: Vec<Driver>, fps: f64, duration: f64) -> MotionStudy {
-    MotionStudy { name: "s".into(), kind: StudyKind::Kinematic, duration, fps, drivers, loads: vec![], gravity: DVec3::ZERO }
+    MotionStudy { name: "s".into(), kind: StudyKind::Kinematic, duration, fps, drivers, loads: vec![], state_loads: vec![], gravity: DVec3::ZERO }
 }
 
 fn constant_speed(joint: usize, omega: f64, fps: f64, duration: f64) -> Driver {

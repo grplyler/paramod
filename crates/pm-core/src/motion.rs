@@ -76,6 +76,34 @@ pub struct Load {
     pub samples: Vec<f64>,
 }
 
+/// A force or torque along `joint` that depends on the mechanism's state instead of on time:
+/// the value is looked up from the current value of joint `by` (CONTRACT T41). This is what lets
+/// a dynamic study run under its own loads, e.g. gas pressure as a function of crank angle.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StateLoad {
+    pub joint: usize,
+    /// The joint whose value selects the load.
+    pub by: usize,
+    /// The table covers `by` values in `[0, period)` and repeats (radians or model units).
+    pub period: f64,
+    /// Evenly spaced samples over one period, linearly interpolated, wrapping at the end.
+    pub table: Vec<f64>,
+}
+
+impl StateLoad {
+    /// The load at joint value `v` (any real number; wraps by `period`).
+    pub fn at(&self, v: f64) -> f64 {
+        let n = self.table.len();
+        if n == 0 || !(self.period > 0.0) {
+            return 0.0;
+        }
+        let x = v.rem_euclid(self.period) / self.period * n as f64;
+        let i = (x.floor() as usize).min(n - 1);
+        let f = x - i as f64;
+        self.table[i] * (1.0 - f) + self.table[(i + 1) % n] * f
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StudyKind {
     /// Positions from the drivers alone (exact, no inertia).
@@ -93,6 +121,9 @@ pub struct MotionStudy {
     pub fps: f64,
     pub drivers: Vec<Driver>,
     pub loads: Vec<Load>,
+    /// Loads that follow a joint's value rather than time.
+    #[serde(default)]
+    pub state_loads: Vec<StateLoad>,
     /// m/s^2 in world axes; zero = off.
     pub gravity: DVec3,
 }

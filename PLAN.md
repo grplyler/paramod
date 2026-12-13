@@ -182,14 +182,22 @@ gate: cargo build --workspace && cargo test --workspace --exclude pm-app
 ## Phase 9 V8 benchmark
 gate: cargo run -q --release -p pm-cli -- bench examples/v8.pmod
 
-### T39 v8 · p:6 · m:opus · reads: lang, motion · owns: examples/v8.pmod, examples/v8/**, docs/v8.md, crates/pm-engine/tests/v8.rs · deps: T37 · status: doing:T39
-- [ ] `examples/v8.pmod`: a parametric 90 degree cross-plane V8 as an assembly (block with eight bores, crankshaft with four throws and counterweights, eight rods, eight pistons with pins, camshaft with lobes, sixteen valves, flywheel), params for bore, stroke, rod length, bank angle, deck height, rpm; shared definitions so it meshes once per component
-- [ ] Mechanism: main, pin, wrist and bore joints for all eight cylinders, cam geared 2:1 to the crank, valve lift driven from cam angle; motion study "run" at `rpm` with a firing-order gas-pressure load on each piston, plus a dynamic study that spins up from the loads
-- [ ] Test (crates/pm-engine/tests/v8.rs): mobility is 1; every piston's travel equals the stroke and matches the slider-crank formula; TDC order follows the firing order; no loop residual above 1e-6; changing `stroke` moves every piston's travel
-- [ ] Benchmark in docs/v8.md with real numbers from `pm bench` (build, meshes per definition, kinematic solve per frame, dynamic step, render with and without section), a section render through one bank, and the net torque curve from `driver_efforts`
-- [ ] check: cargo test -p pm-engine --test v8
+### T39 v8 · p:6 · m:opus · reads: lang, motion · owns: examples/v8.pmod, examples/v8/**, docs/v8.md, crates/pm-engine/tests/v8.rs · deps: T37 · status: done
+- [x] `examples/v8.pmod`: a parametric 90 degree cross-plane V8 as an assembly (block with eight bores, crankshaft with four throws and counterweights, eight rods, eight pistons with pins, camshaft with lobes, sixteen valves, flywheel), params for bore, stroke, rod length, bank angle, deck height, rpm; shared definitions so it meshes once per component
+- [x] Mechanism: main, pin, wrist and bore joints for all eight cylinders, cam geared 2:1 to the crank, valve lift driven from cam angle; motion study "run" at `rpm` with a firing-order gas-pressure load on each piston, plus a dynamic study that spins up from the loads
+- [x] Test (crates/pm-engine/tests/v8.rs): mobility is 1; every piston's travel equals the stroke and matches the slider-crank formula; TDC order follows the firing order; no loop residual above 1e-6; changing `stroke` moves every piston's travel
+- [x] Benchmark in docs/v8.md with real numbers from `pm bench` (build, meshes per definition, kinematic solve per frame, dynamic step, render with and without section), a section render through one bank, and the net torque curve from `driver_efforts`
+- [x] check: cargo test -p pm-engine --test v8
 
-### T40 qa-3 · p:5 · m:sonnet · owns: README.md, docs/screenshots.html, docs/screenshots/** · deps: T38 T39 · status: todo
+### T41 v8-selfrun · p:6 · m:opus · reads: lang, motion · owns: crates/pm-lang/**, crates/pm-motion/**, crates/pm-sim/**, crates/pm-engine/**, crates/pm-cli/**, examples/v8.pmod, examples/v8/**, docs/v8.md, docs/lang.md, docs/motion.md, docs/engine.md · deps: T39 · status: todo
+- [ ] State-dependent loads (`pm_core::StateLoad`, `MotionStudy::state_loads`, already in pm-core): language `load "bore 1" by "main" over 720 = expr` with `a` bound to the `by` joint's value (degrees for revolutes), sampled into the table; pm-sim applies it from the measured joint value every substep; `driver_efforts` and the engine use it from each frame's joint values
+- [ ] V8 `spinup` runs under its own gas loads with no crank motor: starts from a small initial speed or a short starter torque, accelerates in the right direction, and reaches a steady speed against a speed-proportional brake load; test asserts direction, firing order and that mean speed settles; un-ignore or replace `free_crank_spinup`
+- [ ] `pm build --png --section` and `render_view` frame the visible (cut) geometry instead of the whole model
+- [ ] V8 exterior so it reads as an engine from outside: valve covers over the valve gear, an intake manifold in the valley, exhaust manifolds, a front pulley and timing cover; shared definitions, exact B-rep where the kernel allows; look at iso renders from front and rear quarters
+- [ ] Update docs/v8.md (numbers from commands you ran), docs/lang.md and docs/motion.md
+- [ ] check: cargo test -p pm-lang -p pm-motion -p pm-sim -p pm-engine
+
+### T40 qa-3 · p:5 · m:sonnet · owns: README.md, docs/screenshots.html, docs/screenshots/** · deps: T38 T39 T41 · status: todo
 - [ ] Open the V8 in the app; confirm it plays, the section shows pistons moving in the bores, and params rebuild it; record what worked and what did not
 - [ ] README and screenshot gallery: motion, simulation, section view and the V8 (window-only captures, a short GIF from `pm motion --gif` if it reads well)
 - [ ] check: for f in $(grep -o 'docs/[A-Za-z0-9_./-]*\.\(png\|gif\)' README.md | sort -u); do test -f "$f" || { echo "missing $f"; exit 1; }; done
