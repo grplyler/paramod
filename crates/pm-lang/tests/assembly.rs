@@ -288,7 +288,7 @@ fn import_without_a_folder_and_units() {
 }
 
 #[test]
-fn drawing_of_repeated_subassembly_warns_helpfully() {
+fn drawing_of_repeated_subassembly_matches_its_base_name() {
     let src = r#"
 let w = comp("w", box(1,1,1))
 let c = asm("caster", [w])
@@ -297,7 +297,7 @@ drawing "caster" { view front }
 drawing "caster 1" { view front }
 "#;
     let s = eval(src);
+    // "caster" (the base name, as the engine matches it) and "caster 1" both resolve
     let w = warnings(&s);
-    assert_eq!(w.len(), 1, "{w:?}");
-    assert!(w[0].contains("several times"), "{w:?}");
+    assert!(w.is_empty(), "{w:?}");
 }

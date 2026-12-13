@@ -8,6 +8,7 @@ mod builtins;
 mod doc;
 mod eval;
 mod lexer;
+mod motion;
 mod parser;
 mod sketch;
 mod value;

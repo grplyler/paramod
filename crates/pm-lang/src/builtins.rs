@@ -8,6 +8,7 @@ pub const BUILTINS: &[&str] = &[
     "lerp", "clamp", "sum", "len", "str", "box", "cyl", "cone", "sphere", "torus", "extrude", "revolve", "rect",
     "circle", "polygon", "slot", "ngon", "offset", "move", "rot", "scale", "mirror", "union", "diff", "inter",
     "linear", "polar", "grid", "fillet", "shell", "blend", "color", "material", "comp", "asm", "bbox", "on",
+    "density", "ground", "fixed", "revolute", "slider", "cylindrical", "ball", "gear",
 ];
 
 pub fn fmt_num(v: f64) -> String {
@@ -45,7 +46,7 @@ pub fn unknown_function(name: &str, user_fns: &[String], span: Span) -> Fail {
 }
 
 fn solid(shape: Shape) -> V {
-    V::Solid(Solid { shape, color: None, material: None })
+    V::Solid(Solid { shape, color: None, material: None, density: None })
 }
 
 pub fn t3(shape: Shape, m: DAffine3) -> Shape {
@@ -87,6 +88,9 @@ fn merge_look(a: &mut Solid, b: &Solid) {
     if a.material.is_none() {
         a.material = b.material;
     }
+    if a.density.is_none() {
+        a.density = b.density;
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -103,7 +107,7 @@ pub fn combine(vals: Vec<V>, op: SetOp, span: Span) -> R<V> {
         return err(span, format!("{word} of an empty list"));
     }
     if vals.iter().all(|v| matches!(v, V::Solid(_))) {
-        let mut look = Solid { shape: Shape::Union(vec![]), color: None, material: None };
+        let mut look = Solid { shape: Shape::Union(vec![]), color: None, material: None, density: None };
         let mut shapes = Vec::new();
         for v in vals {
             if let V::Solid(s) = v {
@@ -830,7 +834,14 @@ pub fn call(name: &str, args: Args) -> R<V> {
             });
             Ok(V::Solid(s))
         }
+        "density" => {
+            let mut b = args.bind(&["s", "d"], &[])?;
+            let mut s = b.req_solid("s")?;
+            s.density = Some(b.req_pos("d")?);
+            Ok(V::Solid(s))
+        }
         "comp" | "asm" | "bbox" | "on" => crate::asm::call(name, args),
+        "ground" | "fixed" | "revolute" | "slider" | "cylindrical" | "ball" | "gear" => crate::motion::call(name, args),
         _ => err(span, format!("unknown function `{name}`")),
     }
 }

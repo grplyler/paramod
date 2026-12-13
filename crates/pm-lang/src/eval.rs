@@ -29,6 +29,10 @@ pub struct Ev {
     overrides: HashMap<String, (V, Span)>,
     imports: HashMap<String, Import>,
     import_cache: HashMap<String, V>,
+    /// `mechanism` items, resolved against the finished part list at the end of the run.
+    pub mechs: Vec<crate::motion::PendingMech>,
+    /// `motion` blocks, resolved after the mechanisms.
+    pub motions: Vec<MotionAst>,
 }
 
 /// An `import "file" as name`: the parsed file, ready to evaluate once per distinct call.
@@ -53,6 +57,8 @@ impl Ev {
             overrides: HashMap::new(),
             imports: HashMap::new(),
             import_cache: HashMap::new(),
+            mechs: Vec::new(),
+            motions: Vec::new(),
         }
     }
 
@@ -63,7 +69,7 @@ impl Ev {
         }
     }
 
-    fn report<T>(&mut self, r: R<T>) -> Option<T> {
+    pub(crate) fn report<T>(&mut self, r: R<T>) -> Option<T> {
         match r {
             Ok(v) => Some(v),
             Err(Fail::Diag(d)) => {
@@ -349,7 +355,7 @@ impl Ev {
                     if scene.parts.iter().any(|p| p.path.first() == Some(&name.0)) {
                         self.diags.push(Diagnostic::warning(format!("duplicate assembly name \"{}\"", name.0), name.1));
                     }
-                    crate::asm::emit(&name.0, &nodes, &mut scene.parts);
+                    crate::asm::emit(&name.0, &nodes, &mut scene.parts, &mut scene.densities);
                 }
                 Item::Part { name, expr } => {
                     let r = self.eval(&expr);
@@ -359,6 +365,7 @@ impl Ev {
                             if scene.parts.iter().any(|p| p.name == name.0) {
                                 self.diags.push(Diagnostic::warning(format!("duplicate part name \"{}\"", name.0), name.1));
                             }
+                            scene.densities.push(s.density.unwrap_or_else(|| crate::motion::default_density(s.material.unwrap_or_default())));
                             scene.parts.push(Part {
                                 path: vec![],
                                 def: name.0.clone(),
@@ -383,6 +390,18 @@ impl Ev {
                         )),
                     }
                 }
+                Item::Mechanism { name, expr } => {
+                    let r = self.eval(&expr);
+                    let Some(v) = self.report(r) else { continue };
+                    let r = crate::motion::mech_items(v, expr.span);
+                    let Some(items) = self.report(r) else { continue };
+                    if self.mechs.iter().any(|m| m.name.0 == name.0) {
+                        self.diags.push(Diagnostic::error(format!("duplicate mechanism name \"{}\"", name.0), name.1));
+                        continue;
+                    }
+                    self.mechs.push(crate::motion::PendingMech { name, items });
+                }
+                Item::Motion(m) => self.motions.push(m),
                 Item::Drawing(d) => {
                     if let Some(spec) = self.drawing(&d) {
                         self.check_drawing_target(&scene, &spec.name, d.name.1);
@@ -391,6 +410,7 @@ impl Ev {
                 }
             }
         }
+        self.finish_motion(&mut scene);
         scene.diagnostics = std::mem::take(&mut self.diags);
         scene
     }
@@ -470,19 +490,25 @@ impl Ev {
     }
 
     /// A drawing shows an assembly, a component or a part: warn when its name is none of them.
+    /// Like the engine, a sub-assembly placed several times ("caster 1".."caster 4") is also
+    /// matched by its base name ("caster").
     fn check_drawing_target(&mut self, scene: &Scene, name: &str, span: Span) {
-        let hit = scene.parts.iter().any(|p| p.name == name || p.def == name || p.path.iter().any(|a| a == name));
-        if hit {
-            return;
-        }
-        // `caster` for an assembly placed several times is really "caster 1", "caster 2", ...
-        let numbered = |a: &String| a.strip_prefix(name).is_some_and(|r| r.strip_prefix(' ').is_some_and(|n| n.parse::<u32>().is_ok()));
-        let msg = if scene.parts.iter().any(|p| p.path.iter().any(numbered) || numbered(&p.name)) {
-            format!("drawing \"{name}\" names something placed several times; draw one instance, e.g. \"{name} 1\", or the component it is made of")
-        } else {
-            format!("drawing \"{name}\" does not match a part, component or assembly defined above it")
+        let base = |s: &str| -> String {
+            match s.rsplit_once(' ') {
+                Some((b, n)) if !b.is_empty() && !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) => b.to_string(),
+                _ => s.to_string(),
+            }
         };
-        self.diags.push(Diagnostic::warning(msg, span));
+        let hit = scene
+            .parts
+            .iter()
+            .any(|p| p.name == name || p.def == name || p.path.iter().any(|a| a == name || base(a) == name));
+        if !hit {
+            self.diags.push(Diagnostic::warning(
+                format!("drawing \"{name}\" does not match a part, component or assembly defined above it"),
+                span,
+            ));
+        }
     }
 
     // ---- imports ----

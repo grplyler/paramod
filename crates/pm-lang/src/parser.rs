@@ -147,7 +147,7 @@ impl Parser {
             T::Ident(s) => (s, self.span()),
             other => {
                 return Err(PErr(
-                    format!("expected an item (unit, param, let, fn, part, assembly, import, drawing), found {}", describe(&other)),
+                    format!("expected an item (unit, param, let, fn, part, assembly, import, drawing, mechanism, motion), found {}", describe(&other)),
                     self.span(),
                 ));
             }
@@ -197,8 +197,16 @@ impl Parser {
                 Ok(Item::Import { file, alias })
             }
             "drawing" => self.drawing(),
+            "mechanism" => {
+                self.bump();
+                let name = self.string("a mechanism name in quotes")?;
+                self.expect(&T::Eq)?;
+                let expr = self.expr()?;
+                Ok(Item::Mechanism { name, expr })
+            }
+            "motion" => self.motion(),
             other => Err(PErr(
-                format!("expected an item (unit, param, let, fn, part, assembly, import, drawing), found `{other}`"),
+                format!("expected an item (unit, param, let, fn, part, assembly, import, drawing, mechanism, motion), found `{other}`"),
                 span,
             )),
         }
@@ -355,6 +363,46 @@ impl Parser {
             }
         }
         Ok(Item::Drawing(DrawingAst { name, items }))
+    }
+
+    fn motion(&mut self) -> PR<Item> {
+        self.bump();
+        let name = self.string("the motion study name in quotes")?;
+        self.expect(&T::LBrace)?;
+        let mut items = Vec::new();
+        loop {
+            self.skip_seps();
+            if self.eat(&T::RBrace) {
+                break;
+            }
+            let (w, ws) = self.ident("a motion statement (mechanism, duration, fps, drive, load, kind, gravity)")?;
+            let it = match w.as_str() {
+                "mechanism" => MItem::Mechanism(self.expr()?),
+                "duration" => MItem::Duration(self.expr()?),
+                "fps" => MItem::Fps(self.expr()?),
+                "drive" | "load" => {
+                    let joint = self.expr()?;
+                    self.expect(&T::Eq)?;
+                    let value = self.expr()?;
+                    if w == "drive" { MItem::Drive { joint, value } } else { MItem::Load { joint, value } }
+                }
+                "kind" => MItem::Kind(self.ident("kinematic or dynamic")?),
+                "gravity" => {
+                    if self.eat_word("off") { MItem::Gravity(None) } else { MItem::Gravity(Some(self.expr()?)) }
+                }
+                _ => {
+                    return Err(PErr(
+                        format!("unknown motion statement `{w}` (mechanism, duration, fps, drive, load, kind, gravity)"),
+                        ws,
+                    ));
+                }
+            };
+            items.push((ws, it));
+            if !matches!(self.peek(), T::Newline { .. } | T::Semi | T::RBrace) {
+                return Err(PErr(format!("unexpected {} in motion", describe(self.peek())), self.span()));
+            }
+        }
+        Ok(Item::Motion(MotionAst { name, items }))
     }
 
     /// `1:2` (paper:model) or a plain number.

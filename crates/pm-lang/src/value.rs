@@ -9,6 +9,8 @@ pub struct Solid {
     pub shape: Shape,
     pub color: Option<[f32; 4]>,
     pub material: Option<Material>,
+    /// kg/m^3 from `density(solid, d)`; `None` = the material's default.
+    pub density: Option<f64>,
 }
 
 /// One placeable thing: an instance of a component, or a sub-assembly of them. `xf` places it in
@@ -26,6 +28,7 @@ pub struct Inst {
     pub inner: Rc<Shape>,
     pub color: [f32; 4],
     pub material: Material,
+    pub density: Option<f64>,
     pub xf: DAffine3,
 }
 
@@ -61,6 +64,8 @@ pub enum V {
     Placed(Profile, pm_core::SketchPlane, f64),
     /// A component instance or assembly (see `Node`).
     Node(Node),
+    /// A `ground(..)`, joint or `gear(..)` entry of a `mechanism` list.
+    Mech(crate::motion::MechItem),
     /// A binding whose definition failed; its error was already reported, so uses stay silent.
     Poison,
 }
@@ -97,6 +102,7 @@ pub fn type_name(v: &V) -> &'static str {
         V::Prof(_) | V::Placed(..) => "a 2D profile",
         V::Node(Node::Inst(_)) => "a component",
         V::Node(Node::Asm(_)) => "an assembly",
+        V::Mech(_) => "a joint",
         V::Poison => "an invalid value",
     }
 }

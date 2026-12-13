@@ -152,6 +152,7 @@ pub fn call(name: &str, args: Args) -> R<V> {
                 inner: Rc::new(inner.clone()),
                 color,
                 material: s.material.unwrap_or_default(),
+                density: s.density,
                 xf,
             })))
         }
@@ -204,8 +205,8 @@ pub fn call(name: &str, args: Args) -> R<V> {
 // ---- placed tree -> parts ----
 
 /// Turn the children of the top-level `assembly name` into parts, appended to `out`.
-pub fn emit(root: &str, children: &[Node], out: &mut Vec<Part>) {
-    emit_level(children, DAffine3::IDENTITY, &[root.to_string()], out);
+pub fn emit(root: &str, children: &[Node], out: &mut Vec<Part>, dens: &mut Vec<f64>) {
+    emit_level(children, DAffine3::IDENTITY, &[root.to_string()], out, dens);
 }
 
 fn base_name(n: &Node) -> &str {
@@ -215,7 +216,7 @@ fn base_name(n: &Node) -> &str {
     }
 }
 
-fn emit_level(children: &[Node], parent: DAffine3, path: &[String], out: &mut Vec<Part>) {
+fn emit_level(children: &[Node], parent: DAffine3, path: &[String], out: &mut Vec<Part>, dens: &mut Vec<f64>) {
     let mut total: HashMap<&str, usize> = HashMap::new();
     for c in children {
         *total.entry(base_name(c)).or_default() += 1;
@@ -227,18 +228,21 @@ fn emit_level(children: &[Node], parent: DAffine3, path: &[String], out: &mut Ve
         *k += 1;
         let name = if total[base] > 1 { format!("{base} {k}") } else { base.to_string() };
         match c {
-            Node::Inst(i) => out.push(Part {
+            Node::Inst(i) => {
+                dens.push(i.density.unwrap_or_else(|| crate::motion::default_density(i.material)));
+                out.push(Part {
                 name,
                 shape: Shape::Transform(parent * i.xf, Box::new((*i.inner).clone())),
                 color: i.color,
                 material: i.material,
                 path: path.to_vec(),
                 def: i.def.clone(),
-            }),
+                });
+            }
             Node::Asm(a) => {
                 let mut p = path.to_vec();
                 p.push(name);
-                emit_level(&a.children, parent * a.xf, &p, out);
+                emit_level(&a.children, parent * a.xf, &p, out, dens);
             }
         }
     }
@@ -261,10 +265,10 @@ pub fn scene_to_node(alias: &str, scene: &Scene, scale: f64) -> Node {
         }
     }
     let mut children = Vec::new();
-    for p in &scene.parts {
+    for (pi, p) in scene.parts.iter().enumerate() {
         let (xf, inner) = peel(&p.shape);
         let def = if p.def.is_empty() { p.name.clone() } else { p.def.clone() };
-        insert(&mut children, &p.path, Inst { def, inner: Rc::new(inner.clone()), color: p.color, material: p.material, xf });
+        insert(&mut children, &p.path, Inst { def, inner: Rc::new(inner.clone()), color: p.color, material: p.material, density: scene.densities.get(pi).copied(), xf });
     }
     // A file that is just `assembly "x" = [..]`: use its children directly.
     if let [Node::Asm(a)] = children.as_slice() {

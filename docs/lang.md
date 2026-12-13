@@ -20,6 +20,7 @@ fn rib(l, h, t = wall) = polygon([[0,0],[l,0],[0,h]]) |> extrude(t)
 part "body" = EXPR                        // a named output solid; any number of parts
 import "bolt.pmod" as bolt                // another model, see Components and assemblies
 assembly "table" = [ ... ]                // a tree of placed components, see below
+mechanism "m" = [ ... ]                   // joints between its parts; motion "run" { }, see Mechanisms and motion
 drawing "body" { ... }                    // see Drawings
 ```
 
@@ -80,7 +81,7 @@ slot lies along X with round ends and `length` is overall; the ngon's first corn
 - Soft ops (built with the SDF kernel): `fillet(s, r)` rounds every edge, `shell(s, t)` hollows to
   wall `t`, `offset(s, d)` grows or shrinks, `blend(a, b, k)` is a smooth union with radius `k`.
 - Looks: `color(s, "#c0c4cc")` (`#rgb`, `#rrggbb`, `#rrggbbaa`, a colour name such as `red`,
-  `silver`, `steel`, `wood`, or `[r, g, b]` in 0..1); `material(s, "metal" | "plastic" | "matte" | "glass" | "wood")`.
+  `silver`, `steel`, `wood`, or `[r, g, b]` in 0..1); `material(s, "metal" | "plastic" | "matte" | "glass" | "wood")`; `density(s, kg_per_m3)` sets the mass density used by motion studies (see Mechanisms and motion).
   A part has one colour and material: combining solids keeps the first one that was set.
 - A `part` must be a solid; a 2D profile is an error (extrude or revolve it). Everything is checked:
   sizes and radii must be > 0, counts whole numbers, and every error carries line and column.
@@ -167,6 +168,67 @@ assembly "table" = [
   `target` (`top bottom left right front back`), touching, plus `offset` away from it. `s` can be a
   solid, a component or an assembly.
 
+## Mechanisms and motion
+
+Joints between the parts of an assembly, and studies that move them. Spec of the data:
+`docs/motion.md`.
+
+```
+// density
+part "slug" = box(10, 10, 10) |> density(11340)        // kg/m^3
+
+mechanism "engine" = [
+  ground("block"),
+  revolute("main", "block", "crank", at = [0, 0, 0], axis = [1, 0, 0]),
+  [for i in 0..8: [
+    revolute("pin " + str(i + 1), "crank", "rod " + str(i + 1), at = pin(i), axis = [1, 0, 0]),
+    slider("bore " + str(i + 1), "block", "piston " + str(i + 1), at = wrist(i), axis = bore_axis(i)),
+  ]],
+  gear("cam drive", "main", "cam", ratio = 0.5),
+]
+
+motion "run" {
+  mechanism "engine"          // optional when the file has one mechanism
+  duration 2                  // seconds, default 1
+  fps 60                      // default 30
+  drive "main" = 360 * rpm / 60 * t
+  load "bore 1" = gas_force(360 * rpm / 60 * t)
+  kind kinematic              // or dynamic; default kinematic
+  gravity [0, 0, -9.81]       // m/s^2; `gravity off`; default off (kinematic) or [0, 0, -9.81] (dynamic)
+}
+```
+
+- A `mechanism "name" = [...]` is a list (nested lists and comprehensions flatten) of `ground(body)`
+  and joints `fixed`, `revolute`, `slider`, `cylindrical`, `ball`, written
+  `kind(name, a, b, at = [x, y, z], axis = [x, y, z], min = .., max = ..)`, plus
+  `gear(name, driver_joint, driven_joint, ratio, offset = 0)`, which sets
+  `driven = ratio * driver + offset` in the units below. `at` and `axis` are world points and
+  directions in the as-built pose and ordinary expressions, so the joints follow the params;
+  `axis` need not be a unit vector. `at` is needed for `revolute`, `cylindrical` and `ball`;
+  `axis` for `revolute`, `slider` and `cylindrical`; `min` and `max` (both or neither) limit the
+  joint value. The as-built pose is joint value 0, and the joint value is body `b` relative to `a`.
+- Units: revolute and cylindrical values (and `min`, `max`, `offset`, `drive`) are in degrees; slider
+  values in the model unit. Loads are N along a slider and N·m about a revolute, as given.
+  `Scene` carries radians and the model unit; the conversions, including the `gear` ratio, are done here.
+- A body is named by an instance name (`"rod 1"`), an assembly path (`"engine/valvetrain"`: every part
+  beneath it moves as one body), or a component name with exactly one instance. A bare name matches at
+  any depth when the root-anchored path does not; a name that matches several places is an
+  ambiguity error (write the full path). A part may belong to only one body. Parts in no joint belong
+  to the ground. Bodies are looked up in the finished part list, so a mechanism may sit anywhere in
+  the file; an unknown name, a joint from a body to itself, a duplicate joint name, a zero axis or a
+  gear naming a missing joint is an error, and the rest of the model still builds.
+- Every mechanism needs a ground. Without `ground(..)` the body that no joint moves (never the `b`
+  of a joint) is used when there is exactly one; otherwise there is a warning, because the whole
+  mechanism would float with six extra degrees of freedom.
+- `drive "joint" = expr` and `load "joint" = expr` take any expression of `t` (seconds), the params
+  and functions, sampled at `k / fps` for every frame `k`, and land in `Driver::samples` /
+  `Load::samples`. The joint name is a string expression. Fixed and ball joints cannot be driven or
+  loaded. The study is stored in `Scene::motions` as `(mechanism name, study)`; the study's own name
+  is `MotionStudy::name`. A kinematic study with no `drive` warns.
+- Mass: `density(solid, kg_per_m3)` on a solid or component; otherwise the material default (metal
+  7850, plastic 1200, wood 600, glass 2500, matte 1000). `Scene::densities` has one entry per part,
+  in part order, always filled.
+
 ## Drawings
 
 ```
@@ -187,8 +249,9 @@ A view may carry modifiers after its name: `hidden` (dashed hidden lines), `nodi
 `label "PLAN"`, `scale 1:4`. Titles and notes are string expressions, so `note "Width " + width`
 works. `scale 1:2` means paper:model (stored as 0.5). The drawing's name is what it shows: a part,
 a component (one definition, alone), or an assembly (every instance beneath it, with a parts list
-of item, name and quantity). A name that matches none of them is a warning; an assembly placed
-several times is named per instance (`"caster 1"`).
+of item, name and quantity). A name that matches none of them is a warning. A sub-assembly placed
+several times ("caster 1".."caster 4") matches its base name too: `drawing "caster"` shows the
+first copy, `"caster 3"` a particular one.
 
 ## Example
 

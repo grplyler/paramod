@@ -137,6 +137,29 @@ pub struct DrawingAst {
     pub items: Vec<DItem>,
 }
 
+/// One statement of a `motion` block.
+#[derive(Clone, Debug)]
+pub enum MItem {
+    /// `mechanism "name"`
+    Mechanism(Expr),
+    Duration(Expr),
+    Fps(Expr),
+    /// `drive <joint name> = <expr in t>`
+    Drive { joint: Expr, value: Expr },
+    /// `load <joint name> = <expr in t>`
+    Load { joint: Expr, value: Expr },
+    Kind(NameRef),
+    /// `gravity [x, y, z]`; `None` is `gravity off`.
+    Gravity(Option<Expr>),
+}
+
+#[derive(Clone, Debug)]
+pub struct MotionAst {
+    pub name: NameRef,
+    /// Each statement with the span of its keyword.
+    pub items: Vec<(Span, MItem)>,
+}
+
 #[derive(Clone, Debug)]
 pub enum Item {
     Unit(Unit, Span),
@@ -147,4 +170,6 @@ pub enum Item {
     Assembly { name: NameRef, expr: Expr },
     Import { file: NameRef, alias: NameRef },
     Drawing(DrawingAst),
+    Mechanism { name: NameRef, expr: Expr },
+    Motion(MotionAst),
 }
