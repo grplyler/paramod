@@ -2,8 +2,8 @@
 //! worker thread (rebuilds block and re-mesh); the UI only ever sees `Snapshot`s, so rendering never
 //! waits on the engine lock. Changes made by other threads (MCP, chat agent) arrive through
 //! `on_change`, which only queues a refresh and never touches the lock itself.
-use pm_core::{Diagnostic, Material, Param, PartMesh, Value};
-use pm_engine::{Engine, ExportFormat, SharedEngine, Summary};
+use pm_core::{Diagnostic, Material, Mechanism, MotionFrame, MotionStudy, Param, PartMesh, Value};
+use pm_engine::{Engine, ExportFormat, MotionResult, SharedEngine, Summary};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -39,10 +39,26 @@ pub struct Snapshot {
     pub drawings: Vec<String>,
     /// Every `let x = sketch { }` as an editable doc (empty when the source has none).
     pub sketches: Vec<pm_core::SketchDoc>,
+    /// Mechanisms and `(mechanism, study)` pairs of the last good build (docs/motion.md).
+    pub mechanisms: Arc<Vec<Mechanism>>,
+    pub motions: Arc<Vec<(String, MotionStudy)>>,
+}
+
+/// A hand pose asked for by dragging a joint: joint values by name (radians for revolutes, model
+/// units for sliders), solved from `guess` so the mechanism stays on its assembly branch.
+#[derive(Clone, Debug)]
+pub struct PoseRequest {
+    pub mechanism: String,
+    pub values: Vec<(String, f64)>,
+    pub guess: Option<MotionFrame>,
 }
 
 #[derive(Debug)]
 pub enum Request {
+    /// Solve a study (cached by the engine per revision); answers `DocMsg::Motion`.
+    RunMotion(String),
+    /// Pose a mechanism by hand; answers `DocMsg::Pose`. Only the newest in a batch is solved.
+    Pose(PoseRequest),
     SetSource(String),
     SetParam(String, Value),
     Open(PathBuf),
@@ -92,6 +108,17 @@ pub enum DocMsg {
     Saved(PathBuf, String),
     /// A design-tool request finished: its key and the engine's refusal, if any.
     OpDone(String, Option<String>),
+    /// A study finished solving (or failed) for engine revision `rev`.
+    Motion {
+        rev: u64,
+        study: String,
+        result: Result<Arc<MotionResult>, String>,
+    },
+    /// A hand pose finished solving (or failed) for engine revision `rev`.
+    Pose {
+        rev: u64,
+        result: Result<(MotionFrame, Vec<pm_core::glam::Mat4>), String>,
+    },
 }
 
 pub struct DocWorker {
@@ -162,6 +189,14 @@ fn worker(
                     if !steps.iter().any(|x| matches!(x, Request::Refresh)) {
                         steps.push(Request::Refresh);
                     }
+                }
+                Request::Pose(p) => {
+                    steps.retain(|x| !matches!(x, Request::Pose(_)));
+                    steps.push(Request::Pose(p));
+                }
+                Request::RunMotion(n) => {
+                    steps.retain(|x| !matches!(x, Request::RunMotion(m) if *m == n));
+                    steps.push(Request::RunMotion(n));
                 }
                 other => steps.push(other),
             }
@@ -249,6 +284,20 @@ fn worker(
                         )))
                     }
                     Request::Refresh => Ok(None),
+                    Request::RunMotion(study) => {
+                        let g = lock(&engine);
+                        let result = g.run_motion(&study).map_err(|e| format!("{e:#}"));
+                        Ok(Some(DocMsg::Motion { rev: g.revision(), study, result }))
+                    }
+                    Request::Pose(p) => {
+                        let g = lock(&engine);
+                        let vals: Vec<(&str, f64)> = p.values.iter().map(|(n, v)| (n.as_str(), *v)).collect();
+                        let result = g
+                            .pose_from(&p.mechanism, &vals, p.guess.as_ref())
+                            .map(|r| (r.frame, r.part_transforms))
+                            .map_err(|e| format!("{e:#}"));
+                        Ok(Some(DocMsg::Pose { rev: g.revision(), result }))
+                    }
                     Request::SetSheet(z) => {
                         lock(&engine).set_default_sheet(z);
                         Ok(None)
@@ -484,6 +533,8 @@ fn take_snapshot(e: &Engine) -> Snapshot {
         meshes: Arc::new(e.meshes().to_vec()),
         drawings,
         sketches: catch_unwind(AssertUnwindSafe(|| e.sketches())).unwrap_or_default(),
+        mechanisms: Arc::new(e.mechanisms().to_vec()),
+        motions: Arc::new(e.motions().to_vec()),
     }
 }
 

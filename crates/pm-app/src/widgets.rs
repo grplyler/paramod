@@ -238,6 +238,9 @@ pub fn select(
                     anchored().snap_to_window_with_margin(px(8.)).child(
                         div()
                             .id(SharedString::from(format!("{id}-menu")))
+                            // Clicks on an option must not also reach what is under the list
+                            // (the drawer tabs, when the list opens upward over them).
+                            .occlude()
                             .mt(px(24.))
                             .min_w(px(140.))
                             .py(px(4.))

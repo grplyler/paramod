@@ -26,6 +26,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 pub mod selftest;
+mod motion;
 mod tools;
 use std::time::{Duration, Instant};
 
@@ -102,7 +103,7 @@ const EXPORTS: [(ExportFormat, &str); 5] = [
     (ExportFormat::Png, "PNG"),
 ];
 
-const DRAWER_TABS: [&str; 4] = ["Code", "Problems", "Drawings", "Console"];
+const DRAWER_TABS: [&str; 5] = ["Code", "Problems", "Drawings", "Console", "Motion"];
 
 #[derive(Clone, Debug)]
 enum Drag {
@@ -110,6 +111,10 @@ enum Drag {
     Right { x0: f32, w0: f32 },
     Drawer { y0: f32, h0: f32 },
     Slider(String),
+    /// The Motion tab's scrub bar.
+    Scrub,
+    /// A joint slider in the Motion tab (index into the mechanism's joints).
+    Joint(usize),
 }
 
 /// One rasterised drawing sheet shown in the Drawings tab.
@@ -149,6 +154,7 @@ pub struct Workspace {
     viewport: Entity<Viewport>,
     sketch_ed: Entity<SketchEditor>,
     tools: tools::Tools,
+    motion: motion::MotionUi,
     chat: Entity<ChatPanel>,
     pending_edit: bool,
     /// Source sent to the engine whose rebuild has not finished.
@@ -265,6 +271,7 @@ impl Workspace {
             viewport,
             sketch_ed,
             tools: tools::Tools::default(),
+            motion: motion::MotionUi::default(),
             chat,
             pending_edit: false,
             inflight: None,
@@ -324,6 +331,7 @@ impl Workspace {
                 self.push_log(LogLevel::Info, format!("Saved {}", p.display()));
             }
             DocMsg::Snapshot(s) => self.apply_snapshot(*s, cx),
+            m @ (DocMsg::Motion { .. } | DocMsg::Pose { .. }) => self.on_motion_msg(m, cx),
         }
         cx.notify();
     }
@@ -376,6 +384,7 @@ impl Workspace {
             self.tools.hidden.clear();
             self.tools.collapsed.clear();
             self.tools.isolated = None;
+            self.motion_reset(cx);
         }
         if meshes_changed {
             self.push_meshes(cx);
@@ -384,6 +393,7 @@ impl Workspace {
             }
         }
         self.tools_after_snapshot(cx);
+        self.motion_after_snapshot(cx);
         if sync {
             self.sync_editor(cx);
         }
@@ -675,6 +685,8 @@ impl Workspace {
             Drag::Right { x0, w0 } => self.right_w = (w0 - (x - x0)).clamp(240., 700.),
             Drag::Drawer { y0, h0 } => self.drawer_h = (h0 - (y - y0)).clamp(90., 900.),
             Drag::Slider(name) => self.slider_to(&name, x, cx),
+            Drag::Scrub => self.scrub_to(x, cx),
+            Drag::Joint(j) => self.joint_to(j, x, cx),
         }
         cx.notify();
     }
@@ -1203,6 +1215,9 @@ impl Workspace {
                 move |i, _, cx| {
                     let _ = ent.update(cx, |w, cx| {
                         w.drawer_tab = i;
+                        if i == motion::MOTION_TAB {
+                            w.motion_open(cx);
+                        }
                         cx.notify();
                     });
                 },
@@ -1222,6 +1237,7 @@ impl Workspace {
                 .into_any_element(),
             1 => self.render_problems(cx).into_any_element(),
             2 => self.render_drawings(cx).into_any_element(),
+            motion::MOTION_TAB => self.render_motion(cx),
             _ => self.render_console(cx).into_any_element(),
         };
         div()

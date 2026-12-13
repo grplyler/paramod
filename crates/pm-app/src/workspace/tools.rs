@@ -223,6 +223,9 @@ fn choice(id: impl Into<SharedString>, text: &str, hint: &str, on: bool) -> gpui
         )
 }
 
+/// Tallest the Parts tree grows before it scrolls (about ten rows).
+pub(super) const PARTS_TREE_MAX_H: f32 = 270.;
+
 impl Workspace {
     // ---- sketch mode -----------------------------------------------------------------------
 
@@ -579,7 +582,14 @@ impl Workspace {
                     ),
             );
         }
-        list.into_any_element()
+        // Capped: a big assembly's tree scrolls inside its own box instead of pushing Sketches and
+        // Parameters off the panel.
+        div()
+            .id("parts-tree-scroll")
+            .max_h(px(PARTS_TREE_MAX_H))
+            .overflow_y_scroll()
+            .child(list)
+            .into_any_element()
     }
 
     pub(super) fn render_sketches_section(&mut self, cx: &mut Context<Self>) -> AnyElement {

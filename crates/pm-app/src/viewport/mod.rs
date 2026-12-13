@@ -7,17 +7,19 @@
 #![allow(dead_code)]
 use futures::StreamExt;
 use gpui::{
-    Bounds, Context, Corners, EventEmitter, MouseButton, MouseDownEvent, MouseMoveEvent,
+    Bounds, Context, Corners, Entity, EventEmitter, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, PinchEvent, Pixels, Point, RenderImage, ScrollDelta, ScrollEvent, SharedString,
     Task, Window, canvas, div, prelude::*, px, rgba,
 };
+use pm_core::glam::{Mat4, Vec3};
 use pm_core::{Aabb, PartMesh};
-use pm_render::{Backdrop, Camera, Frame, RenderOptions, Renderer, ViewPreset};
+use pm_render::{Backdrop, Camera, Frame, RenderOptions, Renderer, SectionPlane, ViewPreset};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
+use crate::editor::{EditorEvent, EditorOpts, TextEditor};
 use crate::theme::Theme;
 
 /// Events the viewport sends to the workspace.
@@ -53,6 +55,26 @@ impl Default for DisplayOptions {
     }
 }
 
+/// Section view settings (docs/section.md): the viewport overlay edits this and the plane goes
+/// out with every render request, so dragging and motion playback both stay live.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SectionState {
+    pub on: bool,
+    /// 0 = X, 1 = Y, 2 = Z.
+    pub axis: usize,
+    /// Offset per axis in model units; `None` = the middle of the model on that axis.
+    pub offsets: [Option<f32>; 3],
+    pub flip: bool,
+    pub caps: bool,
+    pub hatch: bool,
+}
+
+impl Default for SectionState {
+    fn default() -> Self {
+        Self { on: false, axis: 0, offsets: [None; 3], flip: false, caps: true, hatch: false }
+    }
+}
+
 // ---- render thread --------------------------------------------------------------------------
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -63,6 +85,9 @@ enum PickKind {
 
 enum Cmd {
     Meshes(Arc<Vec<PartMesh>>),
+    /// Extra world transform per part id (`PartMesh::part`); parts not listed stay as built. The
+    /// render thread aligns it with whatever mesh set is uploaded, so hidden parts need no care.
+    Transforms(Arc<Vec<(usize, Mat4)>>),
     Render {
         camera: Camera,
         opts: RenderOptions,
@@ -112,13 +137,18 @@ fn render_thread(rx: Receiver<Cmd>, tx: futures::channel::mpsc::UnboundedSender<
             return;
         }
     };
+    let mut part_ids: Vec<usize> = vec![];
+    let mut xforms: Arc<Vec<(usize, Mat4)>> = Arc::new(vec![]);
+    let mut last_aligned: Vec<Mat4> = vec![];
     while let Ok(first) = rx.recv() {
         // Drain everything queued: newest mesh set and render win; keep every click, newest hover.
         let mut meshes = None;
+        let mut xf = None;
         let mut render = None;
         let mut picks: Vec<(u32, u32, PickKind)> = vec![];
         let mut handle = |c: Cmd| match c {
             Cmd::Meshes(m) => meshes = Some(m),
+            Cmd::Transforms(t) => xf = Some(t),
             Cmd::Render { camera, opts, w, h } => render = Some((camera, opts, w, h)),
             Cmd::Pick { x, y, kind } => {
                 if kind == PickKind::Hover {
@@ -131,8 +161,23 @@ fn render_thread(rx: Receiver<Cmd>, tx: futures::channel::mpsc::UnboundedSender<
         while let Ok(c) = rx.try_recv() {
             handle(c);
         }
+        let mesh_set = meshes.is_some();
         if let Some(m) = meshes {
+            part_ids = m.iter().map(|p| p.part).collect();
             renderer.set_meshes(&m);
+        }
+        let xf_new = xf.is_some();
+        if let Some(t) = xf {
+            xforms = t;
+        }
+        if mesh_set || xf_new {
+            // Meshes before transforms: a new mesh set resets the renderer's view of both.
+            let by_part: std::collections::HashMap<usize, Mat4> = xforms.iter().copied().collect();
+            let aligned: Vec<Mat4> = part_ids.iter().map(|p| by_part.get(p).copied().unwrap_or(Mat4::IDENTITY)).collect();
+            if mesh_set || last_aligned != aligned {
+                renderer.set_part_transforms(&aligned);
+                last_aligned = aligned;
+            }
         }
         if let Some((camera, opts, w, h)) = render {
             let frame = renderer.render(&camera, &opts, w, h);
@@ -182,12 +227,24 @@ pub struct Viewport {
     image_size: (u32, u32),
     failed: Option<String>,
     /// What the render thread was last asked to draw; a new request goes out when this changes.
-    requested: Option<(Camera, RenderOptions, u32, u32, u64)>,
+    requested: Option<(Camera, RenderOptions, u32, u32, u64, u64)>,
     mesh_gen: u64,
     /// Laid-out bounds of the paint area (written during prepaint).
     area: Rc<Cell<Bounds<Pixels>>>,
     drag: Option<Drag>,
     last_hover_px: Option<(u32, u32)>,
+
+    /// Bumped when the part transforms change, so the render request key changes.
+    xform_gen: u64,
+    /// Latest transforms pushed (by part id), for the self-test and for re-sending.
+    xforms: Arc<Vec<(usize, Mat4)>>,
+    /// How many mesh sets were uploaded; playback must not move it.
+    mesh_sets: u64,
+    section: SectionState,
+    section_bounds: Rc<Cell<Bounds<Pixels>>>,
+    section_drag: bool,
+    section_field: Entity<TextEditor>,
+    _subs: Vec<gpui::Subscription>,
 }
 
 impl EventEmitter<ViewportEvent> for Viewport {}
@@ -238,6 +295,15 @@ impl Viewport {
                 }
             }
         });
+        let section_field = cx.new(|cx| TextEditor::new(EditorOpts::single_line(), "", cx));
+        let field_sub = cx.subscribe(&section_field, |v: &mut Self, ed, ev: &EditorEvent, cx| {
+            if let EditorEvent::Submit = ev {
+                if let Ok(x) = ed.read(cx).text().trim().parse::<f32>() {
+                    v.set_section_offset(x, cx);
+                }
+                v.sync_field(cx);
+            }
+        });
         let display = DisplayOptions::default();
         let mut camera = Camera::preset(ViewPreset::Iso, UNIT_BOUNDS);
         camera.ortho = display.ortho;
@@ -260,6 +326,14 @@ impl Viewport {
             area: Rc::new(Cell::new(Bounds::default())),
             drag: None,
             last_hover_px: None,
+            xform_gen: 0,
+            xforms: Arc::new(vec![]),
+            mesh_sets: 0,
+            section: SectionState::default(),
+            section_bounds: Rc::new(Cell::new(Bounds::default())),
+            section_drag: false,
+            section_field,
+            _subs: vec![field_sub],
         }
     }
 
@@ -294,8 +368,93 @@ impl Viewport {
         self.meshes = meshes.clone();
         self.revision = revision;
         self.mesh_gen += 1;
+        self.mesh_sets += 1;
         let _ = self.tx.send(Cmd::Meshes(meshes));
+        self.sync_field(cx);
         cx.notify();
+    }
+    /// Extra world transform per part id (motion playback and hand poses): nothing is re-meshed,
+    /// the renderer applies them on the GPU. An empty list puts every part back as built.
+    pub fn set_part_transforms(&mut self, xf: Arc<Vec<(usize, Mat4)>>, cx: &mut Context<Self>) {
+        if *self.xforms == *xf {
+            return;
+        }
+        self.xforms = xf.clone();
+        self.xform_gen += 1;
+        let _ = self.tx.send(Cmd::Transforms(xf));
+        cx.notify();
+    }
+    /// The transform currently applied to a part (identity when none), for the self-test.
+    pub fn part_transform(&self, part: usize) -> Mat4 {
+        self.xforms.iter().find(|(p, _)| *p == part).map(|(_, m)| *m).unwrap_or(Mat4::IDENTITY)
+    }
+    /// Number of mesh sets uploaded so far.
+    pub fn mesh_sets(&self) -> u64 {
+        self.mesh_sets
+    }
+    /// Laid-out bounds of the section slider track (self-test).
+    pub fn section_slider_bounds(&self) -> Bounds<Pixels> {
+        self.section_bounds.get()
+    }
+    /// The plane the newest render request carried (self-test).
+    pub fn requested_section(&self) -> Option<SectionPlane> {
+        self.requested.and_then(|k| k.1.section)
+    }
+    pub fn section(&self) -> SectionState {
+        self.section
+    }
+    /// The plane the next frame is cut with.
+    pub fn section_plane(&self) -> Option<SectionPlane> {
+        self.section_plane_of(&self.section)
+    }
+    pub fn set_section(&mut self, s: SectionState, cx: &mut Context<Self>) {
+        self.section = s;
+        self.sync_field(cx);
+        cx.notify();
+    }
+    pub fn section_range(&self) -> (f32, f32) {
+        let b = self.bounds.unwrap_or(UNIT_BOUNDS);
+        (b.min[self.section.axis], b.max[self.section.axis])
+    }
+    pub fn section_offset(&self) -> f32 {
+        let (lo, hi) = self.section_range();
+        self.section.offsets[self.section.axis].unwrap_or((lo + hi) * 0.5).clamp(lo, hi.max(lo))
+    }
+    /// Move the cut to window x over the slider track.
+    fn section_to(&mut self, x: f32, cx: &mut Context<Self>) {
+        let b = self.section_bounds.get();
+        let w = b.size.width.as_f32().max(1.0);
+        let t = ((x - b.left().as_f32()) / w).clamp(0.0, 1.0);
+        let (lo, hi) = self.section_range();
+        self.set_section_offset(lo + t * (hi - lo), cx);
+    }
+    pub fn set_section_offset(&mut self, x: f32, cx: &mut Context<Self>) {
+        let (lo, hi) = self.section_range();
+        if x.is_finite() {
+            self.section.offsets[self.section.axis] = Some(x.clamp(lo, hi));
+        }
+        self.sync_field(cx);
+        cx.notify();
+    }
+    fn section_plane_of(&self, s: &SectionState) -> Option<SectionPlane> {
+        if !s.on || self.bounds.is_none() {
+            return None;
+        }
+        let off = self.section_offset();
+        let mut n = Vec3::ZERO;
+        n[s.axis.min(2)] = 1.0;
+        let (normal, offset) = if s.flip { (-n, -off) } else { (n, off) };
+        Some(SectionPlane { normal, offset, caps: s.caps, hatch: s.hatch })
+    }
+    /// Show the offset in the numeric field (a focused field is the user's, leave it).
+    fn sync_field(&mut self, cx: &mut Context<Self>) {
+        let t = format!("{:.2}", self.section_offset());
+        let t = t.trim_end_matches('0').trim_end_matches('.').to_string();
+        self.section_field.update(cx, |e, cx| {
+            if e.text() != t {
+                e.set_text(t, cx);
+            }
+        });
     }
     /// Highlight a part (from the parts tree).
     pub fn set_selected(&mut self, part: Option<usize>, cx: &mut Context<Self>) {
@@ -373,7 +532,7 @@ impl Viewport {
             backdrop: self.display.backdrop,
             selected: self.selected,
             hovered: self.hovered,
-            ..Default::default()
+            section: self.section_plane(),
         }
     }
 
@@ -386,7 +545,7 @@ impl Viewport {
         if w < 2 || h < 2 {
             return;
         }
-        let key = (self.camera, self.render_options(), w, h, self.mesh_gen);
+        let key = (self.camera, self.render_options(), w, h, self.mesh_gen, self.xform_gen);
         if self.requested != Some(key) {
             let _ = self.tx.send(Cmd::Render {
                 camera: key.0,
@@ -440,6 +599,14 @@ impl Viewport {
     }
 
     fn mouse_move(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.section_drag {
+            if e.pressed_button.is_none() {
+                self.section_drag = false;
+            } else {
+                self.section_to(e.position.x.as_f32(), cx);
+            }
+            return;
+        }
         if let Some(d) = self.drag.as_mut() {
             if e.pressed_button.is_none() {
                 self.drag = None;
@@ -475,6 +642,7 @@ impl Viewport {
     }
 
     fn mouse_up(&mut self, e: &MouseUpEvent, _: &mut Window, _cx: &mut Context<Self>) {
+        self.section_drag = false;
         let Some(d) = self.drag.take() else { return };
         if e.button == MouseButton::Left && d.moved < 4.0 {
             if let Some((x, y)) = self.frame_pixel(e.position) {
@@ -657,6 +825,75 @@ impl Render for Viewport {
                 Self::pill("vp-fit", "Fit", false).on_click(cx.listener(|v, _, _, cx| v.fit(cx))),
             );
 
+        let sec = self.section;
+        let mut section = Self::overlay_bar().child(
+            Self::pill("vp-section", "Section", sec.on)
+                .on_click(cx.listener(|v, _, _, cx| {
+                    let mut s = v.section;
+                    s.on = !s.on;
+                    v.set_section(s, cx);
+                })),
+        );
+        if sec.on {
+            let (lo, hi) = self.section_range();
+            let off = self.section_offset();
+            let frac = if hi > lo { (off - lo) / (hi - lo) } else { 0.5 };
+            section = section
+                .child(div().w(px(1.)).h(px(14.)).mx(px(3.)).bg(Theme::border_strong()))
+                .children(["X", "Y", "Z"].into_iter().enumerate().map(|(i, l)| {
+                    Self::pill(format!("vp-sec-axis-{l}"), l, sec.axis == i).on_click(cx.listener(
+                        move |v, _, _, cx| {
+                            let mut s = v.section;
+                            s.axis = i;
+                            v.set_section(s, cx);
+                        },
+                    ))
+                }))
+                .child(
+                    div().w(px(150.)).mx(px(6.)).flex().child(
+                        crate::widgets::slider("vp-sec-slider", frac, self.section_bounds.clone())
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|v, ev: &MouseDownEvent, _, cx| {
+                                    v.section_drag = true;
+                                    v.section_to(ev.position.x.as_f32(), cx);
+                                    cx.stop_propagation();
+                                }),
+                            ),
+                    ),
+                )
+                .child(
+                    div()
+                        .w(px(58.))
+                        .h(px(20.))
+                        .flex()
+                        .items_center()
+                        .overflow_hidden()
+                        .px(px(4.))
+                        .rounded(px(3.))
+                        .bg(Theme::well())
+                        .border_1()
+                        .border_color(Theme::border())
+                        .child(self.section_field.clone()),
+                )
+                .child(div().w(px(1.)).h(px(14.)).mx(px(3.)).bg(Theme::border_strong()))
+                .child(Self::pill("vp-sec-flip", "Flip", sec.flip).on_click(cx.listener(|v, _, _, cx| {
+                    let mut s = v.section;
+                    s.flip = !s.flip;
+                    v.set_section(s, cx);
+                })))
+                .child(Self::pill("vp-sec-caps", "Caps", sec.caps).on_click(cx.listener(|v, _, _, cx| {
+                    let mut s = v.section;
+                    s.caps = !s.caps;
+                    v.set_section(s, cx);
+                })))
+                .child(Self::pill("vp-sec-hatch", "Hatch", sec.hatch).on_click(cx.listener(|v, _, _, cx| {
+                    let mut s = v.section;
+                    s.hatch = !s.hatch;
+                    v.set_section(s, cx);
+                })));
+        }
+
         let note = if let Some(e) = &self.failed {
             Some(format!("3D view unavailable: {e}"))
         } else if self.image.is_none() {
@@ -710,5 +947,6 @@ impl Render for Viewport {
             })
             .child(div().absolute().top(px(8.)).left(px(8.)).child(toggles))
             .child(div().absolute().top(px(8.)).right(px(8.)).child(views))
+            .child(div().absolute().bottom(px(8.)).left(px(8.)).child(section))
     }
 }

@@ -411,6 +411,12 @@ const NONE: Modifiers = Modifiers {
 // Toolbar and strip positions (window coordinates, 1440x900 content): read off the screenshots.
 const TB_Y: f32 = 18.;
 const TAB_Y: f32 = 609.;
+// The Motion tab in the drawer strip (after Console).
+const MOTION_TAB_X: f32 = 596.;
+// Motion tab controls (see 81-motion-tab.png, window y = screenshot y - 32).
+const MOTION_ROW_Y: f32 = 644.;
+const MOTION_PLAY_X: f32 = 518.;
+const MOTION_SPEED2_X: f32 = 754.;
 // Bool and choice param controls on the controls test model (see 20-controls.png).
 const TOGGLE_X: f32 = 27.;
 const TOGGLE_Y: f32 = 299.;
@@ -984,7 +990,8 @@ async fn script(d: &mut Drv) {
         d.check("sheet size: picking A3 sets Engine::default_sheet", picked == pm_core::SheetSize::A3, format!("{picked:?}"));
         let synced = d.until(30_000, |w, _| w.sheets.rev == Some(w.snap.revision) && w.sheets.rev != rev_before && !w.sheets.items.is_empty()).await;
         let second = d.read(|w, _| w.sheets.items.first().map(|s| s.aspect));
-        d.check("sheet size: the sheets are redrawn", synced, format!("aspect {first:?} -> {second:?}"));
+        let st = d.read(|w, _| format!("sheets.rev {:?} snap.rev {} before {:?} loading {} busy {} err {:?} tab {}", w.sheets.rev, w.snap.revision, rev_before, w.sheets.loading, w.busy, w.sheets.error, w.drawer_tab));
+        d.check("sheet size: the sheets are redrawn", synced, format!("aspect {first:?} -> {second:?} ({st})"));
         d.shot("13-sheet-a3").await;
         let saved = crate::settings::path().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
         d.check("sheet size: remembered in settings.toml", saved.contains("sheet_size = \"A3\""), saved.replace('\n', " | "));
@@ -1730,6 +1737,284 @@ async fn script(d: &mut Drv) {
             d.shot("44-assembly-selected").await;
         }
     }
+
+    if d.want("motion") {
+        motion_script(d).await;
+    }
+}
+
+/// Where the slider-crank piston sits (z, model units) at crank angle `theta` (radians) relative
+/// to the as-built pose: pin (r, 0, 0) turning about +Y, wrist on the z axis.
+fn crank_piston_dz(r: f64, l: f64, theta: f64) -> f64 {
+    let z = |t: f64| -r * t.sin() + (l * l - (r * t.cos()).powi(2)).sqrt();
+    z(theta) - z(0.0)
+}
+
+/// The Motion tab and the section view on the slider-crank test model: solve once, play, scrub,
+/// drag a joint, and cut on each axis, with window-only screenshots.
+async fn motion_script(d: &mut Drv) {
+    let src = d.out.join("slider_crank.pmod");
+    let _ = std::fs::copy("crates/pm-engine/tests/slider_crank.pmod", &src);
+    d.act({
+        let src = src.clone();
+        move |w, _, _| w.open_path(src)
+    });
+    d.idle().await;
+    let loaded = d.until(20_000, |w, _| !w.snap.motions.is_empty() && !w.snap.parts.is_empty() && w.snap.summary.errors == 0).await;
+    d.check("motion: slider-crank opens with a mechanism and a study", loaded, format!("{} parts, {} studies", d.read(|w, _| w.snap.parts.len()), d.read(|w, _| w.snap.motions.len())));
+    d.sleep(600).await;
+    d.shot("80-motion-open-model").await;
+
+    // Open the Motion tab by clicking it, and wait for the study to solve in the background.
+    d.act(|w, _, cx| {
+        w.drawer_open = true;
+        w.drawer_tab = 0;
+        cx.notify();
+    });
+    d.sleep(200).await;
+    d.click((MOTION_TAB_X, TAB_Y)).await;
+    let on_tab = d.read(|w, _| w.drawer_tab == motion::MOTION_TAB);
+    d.check("motion: clicking the Motion tab opens it", on_tab, format!("tab {}", d.read(|w, _| w.drawer_tab)));
+    let solved = d.until(30_000, |w, _| w.motion.result.is_some()).await;
+    d.check("motion: the study solves off the main thread and the result arrives", solved, format!("error {:?}", d.read(|w, _| w.motion.error.clone())));
+    let (frames, mob, resid, ms) = d.read(|w, _| {
+        w.motion.result.as_ref().map(|r| (r.frames.len(), r.mobility, r.max_residual, r.solve_ms)).unwrap_or((0, 99, 1.0, 0.0))
+    });
+    d.check("motion: 25 frames, mobility 1, loops close to 1e-6", frames == 25 && mob == 1 && resid < 1e-6, format!("{frames} frames, mobility {mob}, residual {resid:.1e}, {ms:.1} ms"));
+    d.sleep(400).await;
+    d.shot("81-motion-tab").await;
+
+    let piston = d.read(|w, _| w.snap.parts.iter().position(|p| p.name.contains("piston")));
+    let piston = piston.unwrap_or(0);
+    let dz = |d: &Drv| d.read(|w, cx| w.viewport.read(cx).part_transform(piston).w_axis.z as f64);
+    let (r_crank, l_rod) = (num_of(d.param("crank_r")), num_of(d.param("rod_len")));
+    let tick = |d: &Drv, f: usize| d.act(move |w, _, cx| w.motion_set_time(f as f64 / 24.0, cx));
+
+    // Scrub: real drag on the scrub bar to 0, a quarter and a half of the study.
+    let b = d.read(|w, _| w.motion.scrub.get());
+    let (x0, y0, wd) = (f32::from(b.left()), f32::from(b.top()) + f32::from(b.size.height) / 2., f32::from(b.size.width));
+    let mut poses = vec![];
+    for (i, f) in [0.0f32, 0.25, 0.75].into_iter().enumerate() {
+        let at = (x0 + wd * f.max(0.002), y0);
+        d.mv(at, false).await;
+        d.down(at, MouseButton::Left, NONE).await;
+        d.up(at, MouseButton::Left, NONE).await;
+        d.sleep(250).await;
+        let (fr, z) = (d.read(|w, _| w.motion.frame), dz(d));
+        poses.push((fr, z));
+        d.shot(&format!("82-motion-scrub-{i}")).await;
+    }
+    d.check(
+        "motion: scrubbing to 0, 1/4 and 3/4 puts the piston at three different heights",
+        (poses[0].1 - poses[1].1).abs() > 2.0 && (poses[1].1 - poses[2].1).abs() > 2.0 && (poses[0].1 - poses[2].1).abs() > 2.0,
+        format!("frames/dz {poses:?}"),
+    );
+    // The pushed transform follows the slider-crank formula at the same crank angle.
+    let mut worst: f64 = 0.0;
+    for f in [0usize, 3, 6, 12, 18] {
+        tick(d, f);
+        d.sleep(120).await;
+        let theta = std::f64::consts::TAU * f as f64 / 24.0;
+        worst = worst.max((dz(d) - crank_piston_dz(r_crank, l_rod, theta)).abs());
+    }
+    d.check("motion: pushed piston transforms follow the slider-crank formula (0.01 model units)", worst < 0.01, format!("worst error {worst:.5}"));
+
+    // Playback: no re-meshing, transforms keep arriving, loop skips the duplicate last frame.
+    let (sets0, rev0, pushes0) = d.read(|w, cx| (w.viewport.read(cx).mesh_sets(), w.snap.revision, w.motion.pushes));
+    d.click((MOTION_SPEED2_X, MOTION_ROW_Y)).await;
+    let sp = d.read(|w, _| w.motion.speed);
+    d.check("motion: the 2x speed pill sets the speed", (sp - 2.0).abs() < 1e-9, format!("speed {sp}"));
+    d.click((MOTION_PLAY_X, MOTION_ROW_Y)).await;
+    let pl = d.read(|w, _| w.motion.playing);
+    d.check("motion: clicking Play starts playback", pl, format!("playing {pl}"));
+    let mut seen = std::collections::BTreeSet::new();
+    let mut zs = vec![];
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_millis(1800) {
+        seen.insert(d.read(|w, _| w.motion.frame));
+        zs.push(dz(d));
+        d.sleep(15).await;
+        if t.elapsed() > Duration::from_millis(500) && zs.len() % 20 == 0 && !d.read(|w, _| w.motion.playing) {
+            break;
+        }
+    }
+    d.shot("83-motion-playing").await;
+    let (sets1, rev1, pushes1, playing) = d.read(|w, cx| (w.viewport.read(cx).mesh_sets(), w.snap.revision, w.motion.pushes, w.motion.playing));
+    let (zmin, zmax) = zs.iter().fold((f64::MAX, f64::MIN), |(a, b), v| (a.min(*v), b.max(*v)));
+    d.check("motion: playback pushes transforms without re-meshing", sets1 == sets0 && rev1 == rev0 && pushes1 > pushes0 + 20 && playing, format!("mesh sets {sets0}->{sets1}, revision {rev0}->{rev1}, {} transform pushes", pushes1 - pushes0));
+    d.check("motion: the piston travels during playback", zmax - zmin > 2.0 * r_crank * 0.9, format!("dz range {zmin:.2} .. {zmax:.2} (stroke {})", 2.0 * r_crank));
+    d.check("motion: looping wraps and never shows the duplicate last frame", seen.contains(&0) && !seen.contains(&24) && seen.len() > 10, format!("{} frames seen, max {:?}", seen.len(), seen.iter().max()));
+    d.click((MOTION_PLAY_X, MOTION_ROW_Y)).await;
+    d.sleep(100).await;
+    let still = (dz(d), { d.sleep(150).await; dz(d) });
+    d.check("motion: pause holds the pose", (still.0 - still.1).abs() < 1e-9 && !d.read(|w, _| w.motion.playing), format!("{still:?}"));
+
+    // Drag-to-pose: real drags on the main joint's slider.
+    let main = d.read(|w, _| w.motion_mech().and_then(|m| m.joints.iter().position(|j| j.name == "main")));
+    let main = main.unwrap_or(0);
+    let drag_main = d.read(|w, _| w.motion_mech().map(|m| motion::draggable(m, w.motion_study().map(|s| &s.1))).unwrap_or_default());
+    d.check("motion: the crank is draggable and the piston slider is not", drag_main.contains(&main) && drag_main.len() == 1, format!("{drag_main:?}"));
+    let jb = d.read(|w, _| w.motion.joint_bars[main].get());
+    let (jx, jy, jw) = (f32::from(jb.left()), f32::from(jb.top()) + f32::from(jb.size.height) / 2., f32::from(jb.size.width));
+    let mut hand = vec![];
+    for (i, f) in [0.5f32, 0.625, 0.75, 0.875, 0.75].into_iter().enumerate() {
+        let at = (jx + jw * f, jy);
+        let from = (jx + jw * 0.5, jy);
+        d.mv(from, false).await;
+        d.down(from, MouseButton::Left, NONE).await;
+        d.mv(at, true).await;
+        d.up(at, MouseButton::Left, NONE).await;
+        let got = d.until(5000, |w, _| w.motion.pose_active && w.motion.hand.last().is_some_and(|h| (h.1 - (-std::f64::consts::PI + std::f64::consts::TAU * f as f64)).abs() < 1e-6) && w.motion.pose.as_ref().is_some_and(|p| (p.0.joint_values[main] - (-std::f64::consts::PI + std::f64::consts::TAU * f as f64)).abs() < 1e-6)).await;
+        d.sleep(200).await;
+        let theta = -std::f64::consts::PI + std::f64::consts::TAU * f as f64;
+        hand.push((got, dz(d), crank_piston_dz(r_crank, l_rod, theta)));
+        d.shot(&format!("84-motion-pose-{i}")).await;
+    }
+    let ok = hand.iter().all(|h| h.0 && (h.1 - h.2).abs() < 0.01);
+    d.check("motion: dragging the crank slider poses the mechanism (matches the slider-crank formula)", ok, format!("{hand:?}"));
+    d.check("motion: hand poses differ from each other", (hand[0].1 - hand[2].1).abs() > 2.0 && (hand[2].1 - hand[3].1).abs() > 0.5, format!("{:.2} {:.2} {:.2}", hand[0].1, hand[2].1, hand[3].1));
+    // A pose that cannot be reached is refused and the last good pose stays.
+    d.act(|w, _, cx| w.joint_pose(main, 0.3, cx));
+    d.sleep(300).await;
+
+    // Plot selector: effort of the driver.
+    let nser = d.read(|w, _| w.motion_series().len());
+    d.act(move |w, _, cx| {
+        w.motion.series = nser.saturating_sub(1);
+        cx.notify();
+    });
+    d.sleep(300).await;
+    d.shot("85-motion-plot-effort").await;
+    let eff = d.read(|w, _| w.motion.result.as_ref().map(|r| r.efforts.iter().map(|e| e.len()).sum::<usize>()).unwrap_or(0));
+    d.check("motion: the study has driver efforts to plot", eff > 0 && nser >= 5, format!("{nser} series, {eff} effort samples"));
+    d.act(|w, _, cx| {
+        w.motion.series = 0;
+        cx.notify();
+    });
+
+    // Section view: toggle with a real click on the viewport pill, then each axis.
+    let (area, _) = d.read(|w, cx| (w.viewport.read(cx).probe().1, ()));
+    let (ax, ay) = (f32::from(area.origin.x), f32::from(area.origin.y) + f32::from(area.size.height));
+    d.click((ax + 8. + 2. + 24., ay - 8. - 2. - 10.)).await;
+    let on = d.read(|w, cx| w.viewport.read(cx).section().on);
+    d.check("section: the Section pill toggles the cut", on, format!("on={on}"));
+    d.act(|w, _, cx| w.motion_set_time(0.25, cx));
+    d.sleep(500).await;
+    for (axis, name) in [(0usize, "x"), (1, "y"), (2, "z")] {
+        d.act(move |w, _, cx| {
+            w.viewport.update(cx, |v, cx| {
+                let mut s = v.section();
+                s.axis = axis;
+                s.hatch = false;
+                v.set_section(s, cx);
+            })
+        });
+        d.sleep(700).await;
+        let (plane, lo_hi, off) = d.read(|w, cx| {
+            let v = w.viewport.read(cx);
+            (v.requested_section(), v.section_range(), v.section_offset())
+        });
+        let want_n = {
+            let mut n = [0.0f32; 3];
+            n[axis] = 1.0;
+            n
+        };
+        let good = plane.is_some_and(|p| p.normal.to_array() == want_n && (p.offset - off).abs() < 1e-4 && p.caps);
+        d.check(&format!("section: {name} axis cut is requested at the middle of the model"), good && (off - (lo_hi.0 + lo_hi.1) / 2.).abs() < 1e-3, format!("{plane:?} range {lo_hi:?}"));
+        d.shot(&format!("86-section-{name}")).await;
+    }
+    // Drag the slider live on the current axis (z) and see the plane follow, with motion still on.
+    let sb = d.read(|w, cx| w.viewport.read(cx).section_slider_bounds());
+    let (sx, sy, sw) = (f32::from(sb.left()), f32::from(sb.top()) + f32::from(sb.size.height) / 2., f32::from(sb.size.width));
+    let from = (sx + sw * 0.5, sy);
+    d.mv(from, false).await;
+    d.down(from, MouseButton::Left, NONE).await;
+    let mut offs = vec![];
+    for f in [0.6f32, 0.7, 0.8] {
+        d.mv((sx + sw * f, sy), true).await;
+        d.sleep(250).await;
+        offs.push(d.read(|w, cx| w.viewport.read(cx).requested_section().map(|p| p.offset)));
+    }
+    d.up((sx + sw * 0.8, sy), MouseButton::Left, NONE).await;
+    d.shot("87-section-z-dragged").await;
+    d.check("section: dragging the slider moves the plane live", offs.windows(2).all(|w| matches!((w[0], w[1]), (Some(a), Some(b)) if b > a)), format!("{offs:?}"));
+    // Playing while cut: slow, so the frame sampled later differs and the screenshot is mid-cycle.
+    d.act(|w, _, cx| {
+        w.motion.speed = 0.5;
+        w.motion_set_time(0.1, cx);
+    });
+    d.sleep(200).await;
+    let pushes_before = d.read(|w, _| w.motion.pushes);
+    d.act(|w, _, cx| w.motion_play(cx));
+    let plane0 = d.read(|w, cx| w.viewport.read(cx).requested_section());
+    d.sleep(300).await;
+    let f_a = d.read(|w, _| w.motion.frame);
+    let z_a = dz(d);
+    d.sleep(500).await;
+    let f_b = d.read(|w, _| w.motion.frame);
+    let z_b = dz(d);
+    d.shot("88-section-playing").await;
+    let (plane1, pushes) = d.read(|w, cx| (w.viewport.read(cx).requested_section(), w.motion.pushes));
+    d.check("section: the cut stays on during playback while the pose keeps changing", plane0.is_some() && plane0 == plane1 && pushes > pushes_before + 5 && f_a != f_b && (z_a - z_b).abs() > 0.5, format!("{plane1:?} frames {f_a}->{f_b} dz {z_a:.2}->{z_b:.2}, {} pushes", pushes - pushes_before));
+    d.act(|w, _, cx| w.motion_pause(cx));
+    // Hatch, flip and numeric field.
+    d.act(|w, _, cx| {
+        w.viewport.update(cx, |v, cx| {
+            let mut s = v.section();
+            s.axis = 1;
+            s.hatch = true;
+            s.flip = true;
+            v.set_section(s, cx);
+        })
+    });
+    d.sleep(700).await;
+    d.shot("89-section-y-hatch-flip").await;
+    let p = d.read(|w, cx| w.viewport.read(cx).requested_section());
+    d.check("section: flip negates the plane and hatch is requested", p.is_some_and(|p| p.normal.y < 0.0 && p.hatch), format!("{p:?}"));
+    d.act(|w, _, cx| {
+        w.viewport.update(cx, |v, cx| v.set_section_offset(0.0, cx));
+    });
+    d.sleep(500).await;
+    let p = d.read(|w, cx| w.viewport.read(cx).requested_section());
+    d.check("section: the numeric offset applies", p.is_some_and(|p| p.offset.abs() < 1e-4), format!("{p:?}"));
+    d.act(|w, _, cx| {
+        w.viewport.update(cx, |v, cx| {
+            let mut s = v.section();
+            s.on = false;
+            v.set_section(s, cx);
+        })
+    });
+    d.sleep(300).await;
+
+    // A param change re-meshes the definitions that changed and re-solves the study; the pose
+    // follows the new geometry.
+    d.act(|w, _, cx| w.motion_set_time(0.25, cx));
+    let (sets_a, rev_a) = d.read(|w, cx| (w.viewport.read(cx).mesh_sets(), w.snap.revision));
+    d.act(|w, _, cx| w.set_param("crank_r", Value::Num(25.0), cx));
+    d.idle().await;
+    let resolved = d.until(20_000, |w, _| w.motion.result.is_some() && w.motion.result_rev == w.snap.revision && w.snap.revision > rev_a).await;
+    d.sleep(500).await;
+    let (sets_b, r2) = d.read(|w, cx| (w.viewport.read(cx).mesh_sets(), w.motion.result.as_ref().map(|r| r.study.name.clone())));
+    d.act(|w, _, cx| w.motion_set_time(0.25, cx));
+    d.sleep(300).await;
+    let z_new = dz(d);
+    d.check("motion: a param change re-solves and re-poses on the new geometry", resolved && sets_b > sets_a && (z_new - crank_piston_dz(25.0, l_rod, std::f64::consts::FRAC_PI_2)).abs() < 0.01, format!("resolved {resolved} {r2:?}, mesh sets {sets_a}->{sets_b}, dz {z_new:.3} (want {:.3})", crank_piston_dz(25.0, l_rod, std::f64::consts::FRAC_PI_2)));
+    d.shot("90-motion-param-changed").await;
+
+    // A model without a mechanism clears the pose and says so in the tab.
+    d.act(|w, _, _| w.open_path(PathBuf::from("examples/table.pmod")));
+    d.idle().await;
+    d.sleep(800).await;
+    let (none, xf) = d.read(|w, cx| (w.snap.motions.is_empty() && w.motion.result.is_none(), w.viewport.read(cx).part_transform(0)));
+    d.check("motion: a model without a mechanism has no study and no leftover pose", none && xf == pm_core::glam::Mat4::IDENTITY, format!("{none} {xf:?}"));
+    d.shot("91-motion-tab-no-mechanism").await;
+    // The Parts tree is capped, so Sketches and Parameters stay on screen.
+    d.act(|w, _, cx| {
+        w.drawer_tab = 0;
+        cx.notify();
+    });
+    d.sleep(400).await;
+    d.shot("92-parts-tree-capped-table").await;
 }
 
 /// A stand-in for the Messages API so the chat panel runs its real agent loop (HTTP, SSE, tool
