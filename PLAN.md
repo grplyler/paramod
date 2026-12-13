@@ -42,6 +42,7 @@ rendering, STEP export, MCP, and architectural/mechanical drawing sheets like ~/
   `MotionFrame`, `MassProps`), `Scene::{mechanisms, motions, densities}`, crate stubs `pm-motion`
   (kinematics, ours) and `pm-sim` (dynamics, rapier3d). Specs: `docs/motion.md` (reads: motion),
   `docs/section.md` (reads: section).
+- UI system (round 4): `docs/ui.md` (reads: ui) is the source of truth for colour tokens in both themes, type, metrics, the control vocabulary, icons and layout. No colour is named outside `crates/pm-app/src/theme.rs`.
 - Git: remote `origin` is the private GitHub repo; only the lead pushes. Commit your thread's files when your check passes
   (`git add` only your owned paths; never `git add -A`); do not push.
 
@@ -221,4 +222,36 @@ gate: cargo run -q --release -p pm-cli -- bench examples/v8.pmod
 - [x] Find the real cause (which part or parts spend the time, whether exports rebuild B-reps the mesher already built or already gave up on, whether the cap applies per part or per boolean) and fix it there: an export must reuse cached results and must never wait on a build that already timed out; do not just shorten the cap or lengthen the test's wait
 - [x] Full `./run.sh selftest` passes (178 of 178) twice; `pm bench examples/v8.pmod` in release still builds the block exact; document `PARAMOD_BREP_TIMEOUT` in docs/engine.md
 - [x] check: cargo test -p pm-brep -p pm-engine
+
+## Phase 10 UI polish, light and dark
+gate: cargo build --workspace && cargo test -p pm-app
+
+### T45 theme-foundation · p:8 · m:sonnet · reads: ui · owns: crates/pm-app/** · deps: T43 T44 · status: todo
+- [ ] `theme.rs`: `ThemeMode` (System, Light, Dark), both palettes and every token in docs/ui.md behind the existing `Theme::*()` calls; follow the OS appearance live; save and load `theme` in settings.toml; unit test that computes contrast for every text token on every surface it is used on, in both themes (4.5:1)
+- [ ] No colour outside theme.rs: replace every hard-coded colour in the crate (viewport overlays and gizmo, sketch paint, editor, dialogs, widgets) with tokens; the 3D backdrop and sketch canvas follow the theme and the viewport's own "Dark" pill goes
+- [ ] `widgets.rs` becomes the one control vocabulary of docs/ui.md (button, ghost button, primary, segmented control, toggle pill, field, slider, row, tabs, menu, dialog shell with shadow), each with hover, pressed, focused, disabled; tooltips on icon-only controls
+- [ ] Icons: vendored 16 px stroke SVGs under crates/pm-app/assets/icons (Lucide, ISC licence, with its licence file; draw equivalents if they cannot be fetched), an asset source, an `icon(name)` widget; replace every text glyph used as an icon
+- [ ] Theme control (System / Light / Dark segmented, icons) at the right of the toolbar
+- [ ] Selftest: a `probe` way to click a control by name instead of by pixel (record tagged elements' bounds at paint), used for every control this thread moves; a `theme` section that captures the main window in light and in dark (window only); the full selftest still passes
+- [ ] check: cargo build -p pm-app && cargo test -p pm-app
+
+### T46 polish-shell · p:7 · m:sonnet · reads: ui · owns: crates/pm-app/src/workspace.rs, crates/pm-app/src/workspace/tools.rs, crates/pm-app/src/chat.rs, crates/pm-app/src/editor.rs · shares: crates/pm-app/src/workspace/selftest.rs, crates/pm-app/src/widgets.rs · deps: T45 · status: todo
+- [ ] Toolbar, side panel (Parts, Sketches, Parameters), drawer tabs, status bar, chat panel, code editor and every dialog and menu rebuilt on the docs/ui.md vocabulary, metrics and type scale; remove the toolbar's duplicate view-preset buttons
+- [ ] Parameter block per docs/ui.md; row actions (rename, delete, edit) as ghost icon buttons that appear on row hover or focus; empty states that say what to do next
+- [ ] Every state present: hover, pressed, focus ring, disabled, busy, error; long names truncate; panels behave at the minimum window size
+- [ ] Look at window captures of every screen you changed in light and in dark and fix what you see; selftest clicks you break move to probe names
+- [ ] check: cargo build -p pm-app && cargo test -p pm-app
+
+### T47 polish-canvas · p:7 · m:sonnet · reads: ui, section, motion, sketch-ui · owns: crates/pm-app/src/viewport/**, crates/pm-app/src/workspace/motion.rs, crates/pm-app/src/sketch/** · shares: crates/pm-app/src/workspace/selftest.rs, crates/pm-app/src/widgets.rs · deps: T45 · status: todo
+- [ ] Viewport floating bars per docs/ui.md: display toggles, view presets as one segmented control, gizmo, section bar; all legible over both backdrops
+- [ ] Motion tab: transport, scrub bar and readouts on one calm row; the joint list selects the plotted series (Value / Effort switch above the plot) and the series pill wall goes; plot axes, grid and cursor from tokens; works for 4 joints and for the V8's 41
+- [ ] Sketch mode: toolbar, constraint bar, status line, dimension field and completion list on the vocabulary; canvas colours per docs/ui.md in both themes
+- [ ] Look at window captures of every screen you changed in light and in dark and fix what you see; selftest clicks you break move to probe names
+- [ ] check: cargo build -p pm-app && cargo test -p pm-app
+
+### T48 ui-qa · p:6 · m:sonnet · reads: ui · owns: crates/pm-app/**, docs/screenshots.html, docs/screenshots/**, README.md · deps: T46 T47 · status: todo
+- [ ] Full selftest passes in both themes (run it once per theme); fix what fails
+- [ ] Walk every screen in light and dark against docs/ui.md (tokens, type steps, spacing, states, icons, contrast) from window captures; fix drift at its cause; list what remains
+- [ ] Retake the gallery's app captures in the new UI (dark and light pairs for the main window, sketch mode, motion with section), update captions, README hero and a short "Light and dark" note
+- [ ] check: cargo build -p pm-app && cargo test -p pm-app
 
