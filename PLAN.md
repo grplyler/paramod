@@ -38,7 +38,11 @@ rendering, STEP export, MCP, and architectural/mechanical drawing sheets like ~/
   `Engine::{sketches, update_sketch, add_param, rename_param, remove_param, append_code}`,
   `pm_sheet::BomRow` + `SheetMeta::bom`, `pm-app/src/sketch/mod.rs` (`SketchEditor`, `SketchEvent`).
   Specs: `docs/lang.md` "v1 additions" (reads: lang) and `docs/sketch-ui.md` (reads: sketch-ui).
-- Git: the repo is now a git repo with no remote. Commit your thread's files when your check passes
+- Round 3 contracts (T32, in code): `pm_core::motion` (`Mechanism`, `Joint`, `MotionStudy`,
+  `MotionFrame`, `MassProps`), `Scene::{mechanisms, motions, densities}`, crate stubs `pm-motion`
+  (kinematics, ours) and `pm-sim` (dynamics, rapier3d). Specs: `docs/motion.md` (reads: motion),
+  `docs/section.md` (reads: section).
+- Git: remote `origin` is the private GitHub repo; only the lead pushes. Commit your thread's files when your check passes
   (`git add` only your owned paths; never `git add -A`); do not push.
 
 ## Threads
@@ -74,14 +78,14 @@ gate: cargo test --workspace --exclude pm-app
 ## Phase 5 App
 gate: cargo build --workspace && cargo test -p pm-app
 
-### T24 sketch-canvas · p:8 · m:opus · reads: sketch-ui · owns: crates/pm-app/src/sketch/** · deps: T21 · status: doing:T24
-- [ ] `SketchEditor` per docs/sketch-ui.md, keeping the public interface in `sketch/mod.rs`: painted canvas (grid, axes, entities, points, colours by solve state), pan/zoom/fit
-- [ ] Tools: Select (click, shift, box, drag with live `solve_doc`, delete), Line, Rectangle, Circle, Arc, Point, Construction toggle; snapping and inference with glyphs; generated names
-- [ ] Emit `SketchEvent::Changed` on every committed edit and `Finished`; sketch toolbar with shortcut keys and the status line
-- [ ] Unit tests for hit testing, snapping and each tool's doc edits (pure functions, no window)
-- [ ] check: cargo test -p pm-app sketch
+### T24 sketch-canvas · p:8 · m:opus · reads: sketch-ui · owns: crates/pm-app/src/sketch/** · deps: T21 · status: done
+- [x] `SketchEditor` per docs/sketch-ui.md, keeping the public interface in `sketch/mod.rs`: painted canvas (grid, axes, entities, points, colours by solve state), pan/zoom/fit
+- [x] Tools: Select (click, shift, box, drag with live `solve_doc`, delete), Line, Rectangle, Circle, Arc, Point, Construction toggle; snapping and inference with glyphs; generated names
+- [x] Emit `SketchEvent::Changed` on every committed edit and `Finished`; sketch toolbar with shortcut keys and the status line
+- [x] Unit tests for hit testing, snapping and each tool's doc edits (pure functions, no window)
+- [x] check: cargo test -p pm-app sketch
 
-### T25 sketch-constraints · p:7 · m:sonnet · reads: sketch-ui · owns: crates/pm-app/src/sketch/** · deps: T24 · status: todo
+### T25 sketch-constraints · p:7 · m:sonnet · reads: sketch-ui · owns: crates/pm-app/src/sketch/** · deps: T24 · status: doing:T25
 - [ ] Constraint tools (Coincident, Horizontal, Vertical, Parallel, Perpendicular, Tangent, Equal, Midpoint, Fix) enabled by selection; constraint glyphs, selectable and deletable
 - [ ] Dimension tool: length, distance, radius, angle; dimension graphics with witness lines and text placed clear of geometry; inline expression field with param-name completion; double-click to edit; bad expressions rejected with the engine's message
 - [ ] Unit tests: each constraint/dimension edit on a doc; selection-to-constraint applicability
@@ -98,12 +102,12 @@ gate: cargo build --workspace && cargo test -p pm-app
 - [x] Tests + out/T27-bom.pdf looked at
 
 
-### T30 sheet-size · p:5 · m:sonnet · owns: crates/pm-sheet/**, crates/pm-core/src/draft.rs (the `SheetSize` default only) · shares: crates/pm-engine/src/export.rs, crates/pm-engine/src/lib.rs, crates/pm-cli/src/main.rs, crates/pm-lang (default sheet only), docs/lang.md · deps: T23 T27 T22 · status: todo
-- [ ] Default sheet is Letter, 8.5 x 11 in landscape (`SheetSize` default, the language's default for a `drawing` without `sheet`, the engine's default drawing). A `sheet` line in a drawing block still wins; examples that name a sheet keep it
-- [ ] Let the user set it: `Engine::set_default_sheet(SheetSize)` / `default_sheet()` (applies to drawings with no `sheet` line), `pm build --sheet <name>`, and `export`/`render_drawing` agent tools take an optional `sheet`
-- [ ] Scale type with the sheet: one scale factor from the sheet's short side drives every text size, arrow/tick size, line weight, title block and notes/parts-list size, so Letter is comfortably readable when printed at 100% (dimension text about 2.5 mm) and ArchD is proportionally larger; no hard-coded sizes left
-- [ ] Engine fix (export.rs): a drawing named after a sub-assembly that is placed several times ("caster", whose instances are "caster 1", "caster 2") must resolve to one copy of it, matching the base name without the instance number; today it falls back to drawing everything
-- [ ] Build bracket and wall at Letter, A3 and ArchD to out/T30/, look at each; lint stays empty on all examples
+### T30 sheet-size · p:5 · m:sonnet · owns: crates/pm-sheet/**, crates/pm-core/src/draft.rs (the `SheetSize` default only) · shares: crates/pm-engine/src/export.rs, crates/pm-engine/src/lib.rs, crates/pm-cli/src/main.rs, crates/pm-lang (default sheet only), docs/lang.md · deps: T23 T27 T22 · status: done
+- [x] Default sheet is Letter, 8.5 x 11 in landscape (`SheetSize` default, the language's default for a `drawing` without `sheet`, the engine's default drawing). A `sheet` line in a drawing block still wins; examples that name a sheet keep it
+- [x] Let the user set it: `Engine::set_default_sheet(SheetSize)` / `default_sheet()` (applies to drawings with no `sheet` line), `pm build --sheet <name>`, and `export`/`render_drawing` agent tools take an optional `sheet`
+- [x] Scale type with the sheet: one scale factor from the sheet's short side drives every text size, arrow/tick size, line weight, title block and notes/parts-list size, so Letter is comfortably readable when printed at 100% (dimension text about 2.5 mm) and ArchD is proportionally larger; no hard-coded sizes left
+- [x] Engine fix (export.rs): a drawing named after a sub-assembly that is placed several times ("caster", whose instances are "caster 1", "caster 2") must resolve to one copy of it, matching the base name without the instance number; today it falls back to drawing everything
+- [x] Build bracket and wall at Letter, A3 and ArchD to out/T30/, look at each; lint stays empty on all examples
 - [x] check: cargo test -p pm-sheet
 
 ### T31 readme · p:5 · m:sonnet · reads: lang, engine, sketch-ui · owns: README.md, docs/readme/** · deps: — · status: done
@@ -115,15 +119,73 @@ gate: cargo build --workspace && cargo test -p pm-app
 ## Phase 6 Finish
 gate: cargo build --workspace && cargo test --workspace --exclude pm-app && for f in examples/*.pmod; do cargo run -q -p pm-cli -- check "$f" || exit 1; done
 
-### T28 examples-2 · p:5 · m:sonnet · reads: lang · owns: examples/**, README.md · deps: T22 T23 T27 T31 · status: todo
+### T28 examples-2 · p:5 · m:sonnet · reads: lang · owns: examples/**, README.md · deps: T22 T23 T27 T31 · status: doing:T28
 - [ ] `examples/table.pmod` (assembly: top, 4 legs, bolts from `examples/parts/bolt.pmod` via import, params for size and bolt count), `examples/caster.pmod` (nested sub-assembly placed 4 times), `examples/sketch_plate.pmod` (two constrained sketches on different planes driven by shared params)
 - [ ] Build each (png, pdf, step), look at every picture and sheet (parts list present on assemblies); fix or log `NEED` for what is wrong
 - [ ] README (written by T31; keep its structure and tone): add the new examples to the gallery and update the assemblies/imports sections to match what shipped
 - [ ] check: for f in examples/*.pmod; do cargo run -q -p pm-cli -- check "$f" || exit 1; done
 
-### T29 app-qa-2 · p:5 · m:sonnet · reads: sketch-ui · owns: crates/pm-app/**, docs/screenshots.html, docs/screenshots/** · deps: T25 T26 T28 T30 · status: todo
+### T29 app-qa-2 · p:8 · m:sonnet · reads: sketch-ui · owns: crates/pm-app/**, docs/screenshots.html, docs/screenshots/** · deps: T25 T26 T28 T30 · status: todo
 - [ ] Extend `--selftest` to drive for real: new sketch, draw a rectangle and a circle, constrain and dimension them with a param expression until fully constrained, finish, extrude as a new part, change the param and see the part follow; parameters add/rename/delete; assembly tree expand, hide, isolate, select
 - [ ] Fix what it finds; say plainly which steps were seen working and which were not
 - [ ] Drawings tab: sheet-size selector (Letter default, A4, A3, A2, A1, Tabloid, ArchC, ArchD) bound to `Engine::set_default_sheet`, remembered in ~/.config/paramod/settings.toml
 - [ ] Add sketch-mode and assembly screenshots (window only) to docs/screenshots.html and docs/screenshots/
 - [ ] check: cargo build -p pm-app && cargo test -p pm-app
+
+## Phase 7 Motion kernel
+gate: cargo test --workspace --exclude pm-app
+
+### T33 lang-motion · p:6 · m:sonnet · reads: lang, motion · owns: crates/pm-lang/**, docs/lang.md · deps: T28 · status: todo
+- [ ] `mechanism "name" = [...]` with `ground`, `fixed`, `revolute`, `slider`, `cylindrical`, `ball`, `gear`; body names resolve to instances or assembly paths; errors as diagnostics
+- [ ] `motion "name" { }` with `duration`, `fps`, `drive`, `load`, `kind`, `gravity`; expressions in `t` sampled per frame; `density(solid, d)` and material defaults into `Scene::densities`
+- [ ] Tests: slider-crank and a for-comprehension of 8 cylinders produce the right bodies, joints and samples; param change moves joint origins
+- [ ] Document it in docs/lang.md
+- [ ] check: cargo test -p pm-lang
+
+### T34 motion-solver · p:6 · m:opus · reads: motion · owns: crates/pm-motion/** · deps: — · status: todo
+- [ ] Constraint equations and analytic Jacobians for every joint kind and coupling on rigid-body poses (stable rotation parametrisation); Newton/LM with the previous frame as the start so branches do not flip
+- [ ] `mobility`, `solve`, `run` (clear `Unreachable` / `Overconstrained` errors), `driver_efforts` by virtual power with inertia, gravity and loads
+- [ ] Tests: slider-crank piston position against the closed-form formula to 1e-9 over a full turn; four-bar; 8-cylinder crank at 60 fps for 2 s solves in well under 100 ms total in release and closes every loop to 1e-9; coupled camshaft turns at half speed; effort of a pendulum driver matches the textbook value
+- [ ] check: cargo test -p pm-motion
+
+### T35 render-section · p:6 · m:sonnet · reads: section · owns: crates/pm-render/** · shares: crates/pm-engine/src/lib.rs, crates/pm-app/src/viewport/mod.rs (only to keep `RenderOptions` construction compiling) · deps: — · status: todo
+- [ ] `SectionPlane` in `RenderOptions` with clipping, per-part caps, hatch and cut outline per docs/section.md
+- [ ] `Renderer::set_part_transforms` applied to faces, edges, shadows, picking and caps
+- [ ] Render a multi-part scene cut on X, Y and Z, with and without hatch, and with one part moved by a transform, to out/T35-*.png; look at each
+- [ ] check: cargo test -p pm-render
+
+### T36 sim · p:5 · m:sonnet · reads: motion · owns: crates/pm-sim/** · deps: — · status: todo
+- [ ] `simulate` on rapier3d: bodies with the given mass properties, convex-decomposed or trimesh colliders from the meshes, joints mapped to rapier joints, drivers as motors, loads as forces, gravity, unit scaling; frames in model units
+- [ ] Guard against blow-ups (`Unstable`), deterministic output for the same input
+- [ ] Tests: free fall matches g·t²/2; a pendulum's period within 2%; a box resting on a ground box stays put; a motor-driven slider-crank keeps its loop closed within 0.5 mm
+- [ ] check: cargo test -p pm-sim
+
+## Phase 8 Motion in the product
+gate: cargo build --workspace && cargo test --workspace --exclude pm-app
+
+### T37 engine-motion · p:6 · m:sonnet · reads: motion, section, engine · owns: crates/pm-engine/**, crates/pm-cli/** · deps: T33 T34 T35 T36 · status: todo
+- [ ] Wire docs/motion.md "Engine API": part-to-body map, mass properties, `run_motion` (pm-motion for kinematic, pm-sim for dynamic) cached per revision, `pose`, per-part transforms
+- [ ] `render_png` variants with motion time and section plane; agent tools `list_mechanisms`, `run_motion`, extended `render_view`; docs/engine.md in step
+- [ ] CLI `pm motion` (frames, optional GIF), `pm bench`, `pm build --section`
+- [ ] check: cargo test -p pm-engine
+
+### T38 app-motion · p:6 · m:sonnet · reads: motion, section · owns: crates/pm-app/** · deps: T37 T29 · status: todo
+- [ ] Motion tab per docs/motion.md (study selector, play/pause/loop/speed, scrub bar, joint list with drag-to-pose, plot); playback pushes per-part transforms to the viewport at display rate without re-meshing
+- [ ] Section controls in the viewport overlay per docs/section.md, live while dragging and during playback
+- [ ] Extend `--selftest`: play a study, scrub, drag a joint, toggle the section on each axis; window-only screenshots
+- [ ] check: cargo build -p pm-app && cargo test -p pm-app
+
+## Phase 9 V8 benchmark
+gate: cargo run -q --release -p pm-cli -- bench examples/v8.pmod
+
+### T39 v8 · p:6 · m:opus · reads: lang, motion · owns: examples/v8.pmod, examples/v8/**, docs/v8.md, crates/pm-engine/tests/v8.rs · deps: T37 · status: todo
+- [ ] `examples/v8.pmod`: a parametric 90 degree cross-plane V8 as an assembly (block with eight bores, crankshaft with four throws and counterweights, eight rods, eight pistons with pins, camshaft with lobes, sixteen valves, flywheel), params for bore, stroke, rod length, bank angle, deck height, rpm; shared definitions so it meshes once per component
+- [ ] Mechanism: main, pin, wrist and bore joints for all eight cylinders, cam geared 2:1 to the crank, valve lift driven from cam angle; motion study "run" at `rpm` with a firing-order gas-pressure load on each piston, plus a dynamic study that spins up from the loads
+- [ ] Test (crates/pm-engine/tests/v8.rs): mobility is 1; every piston's travel equals the stroke and matches the slider-crank formula; TDC order follows the firing order; no loop residual above 1e-6; changing `stroke` moves every piston's travel
+- [ ] Benchmark in docs/v8.md with real numbers from `pm bench` (build, meshes per definition, kinematic solve per frame, dynamic step, render with and without section), a section render through one bank, and the net torque curve from `driver_efforts`
+- [ ] check: cargo test -p pm-engine --test v8
+
+### T40 qa-3 · p:5 · m:sonnet · owns: README.md, docs/screenshots.html, docs/screenshots/** · deps: T38 T39 · status: todo
+- [ ] Open the V8 in the app; confirm it plays, the section shows pistons moving in the bores, and params rebuild it; record what worked and what did not
+- [ ] README and screenshot gallery: motion, simulation, section view and the V8 (window-only captures, a short GIF from `pm motion --gif` if it reads well)
+- [ ] check: for f in $(grep -o 'docs/[A-Za-z0-9_./-]*\.\(png\|gif\)' README.md | sort -u); do test -f "$f" || { echo "missing $f"; exit 1; }; done

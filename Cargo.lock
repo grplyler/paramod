@@ -3976,6 +3976,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "pm-motion"
+version = "0.1.0"
+dependencies = [
+ "glam",
+ "pm-core",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "pm-render"
 version = "0.1.0"
 dependencies = [
@@ -4004,6 +4013,15 @@ dependencies = [
  "glam",
  "pm-core",
  "pm-engine",
+]
+
+[[package]]
+name = "pm-sim"
+version = "0.1.0"
+dependencies = [
+ "glam",
+ "pm-core",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

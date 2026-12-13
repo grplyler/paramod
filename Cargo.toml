@@ -20,6 +20,8 @@ pm-sheet = { path = "crates/pm-sheet" }
 pm-engine = { path = "crates/pm-engine" }
 pm-mcp = { path = "crates/pm-mcp" }
 pm-ai = { path = "crates/pm-ai" }
+pm-motion = { path = "crates/pm-motion" }
+pm-sim = { path = "crates/pm-sim" }
 glam = { version = "0.34", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
