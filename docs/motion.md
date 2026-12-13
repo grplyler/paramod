@@ -31,6 +31,8 @@ motion "run" {
   fps 60
   drive "main" = 360 * rpm / 60 * t      // t in seconds; degrees for revolutes, length for sliders
   load "bore 1" = gas_force(360 * rpm / 60 * t)   // N along the joint (N·m on revolutes)
+  load "bore 2" by "main" over 720 = gas_force(a) // follows the crank angle a (degrees), not t
+  brake "main" = 0.8                               // -0.8 N·m per rad/s of crank speed
   kind kinematic              // or: dynamic
   gravity [0, 0, -9.81]       // m/s^2; default off for kinematic, on for dynamic
 }
@@ -46,6 +48,18 @@ motion "run" {
   joints follow the params. The as-built pose is joint value 0.
 - `drive` and `load` expressions may use `t` and every param and `fn`; they are sampled once per
   frame into `Driver::samples` / `Load::samples` (degrees converted to radians).
+- **State-dependent loads** (`load .. by "joint" over P = f(a)`, `MotionStudy::state_loads`): the
+  value is looked up from joint `by`'s value, not from time. This is what makes a dynamic study run
+  by itself: in pm-sim the gas force on each piston follows the simulated crank angle at every
+  physics step, so a cylinder fires when its own piston comes up, whatever the speed. With time
+  loads a free crank fires out of phase (T39 measured the V8 running backwards first). pm-motion's
+  `driver_efforts` applies them from each frame's joint values (angles are unwrapped, so a 720
+  degree table works over many turns). `brake "joint" = c` is a speed-proportional load
+  (`-c * rate`), carried as a state load with period 0 (see docs/lang.md); without something that
+  grows with speed, an engine under a speed-independent gas model never settles.
+- Self-running examples: `crates/pm-engine/tests/one_cylinder.pmod` (study `selfrun`: a 0.1 s
+  starter torque, then gas loads by crank angle against a brake; settles near 900 rpm) and the V8's
+  `spinup` (docs/v8.md).
 - Mass: `density(solid, kg_per_m3)`; otherwise the material's default (metal 7850, plastic 1200,
   wood 600, glass 2500, matte 1000) goes into `Scene::densities`.
 

@@ -193,6 +193,8 @@ motion "run" {
   fps 60                      // default 30
   drive "main" = 360 * rpm / 60 * t
   load "bore 1" = gas_force(360 * rpm / 60 * t)
+  load "bore 2" by "main" over 720 = gas_force(a)   // follows the crank angle a (degrees), not time
+  brake "main" = 0.8          // -0.8 N·m per rad/s of the joint's speed (dynamic studies)
   kind kinematic              // or dynamic; default kinematic
   gravity [0, 0, -9.81]       // m/s^2; `gravity off`; default off (kinematic) or [0, 0, -9.81] (dynamic)
 }
@@ -225,6 +227,18 @@ motion "run" {
   `Load::samples`. The joint name is a string expression. Fixed and ball joints cannot be driven or
   loaded. The study is stored in `Scene::motions` as `(mechanism name, study)`; the study's own name
   is `MotionStudy::name`. A kinematic study with no `drive` warns.
+- `load "joint" by "other" over P = expr` is a state-dependent load: `expr` is a function of `a`, the
+  value of joint `other` (degrees for a revolute or cylindrical joint, the model unit for a slider),
+  sampled at 1440 evenly spaced values of `a` over `[0, P)` and repeated every `P`. It lands in
+  `MotionStudy::state_loads` (`StateLoad { joint, by, period, table }`, period in radians or model
+  units). Dynamic studies look it up from the simulated value of `other` at every physics step, so a
+  crank under gas loads fires at its own angle; kinematic studies use it in the driver efforts from
+  each frame's joint values. `t` is not bound in it. A joint may have one time `load`, one
+  `load .. by` and one `brake` at once; they add.
+- `brake "joint" = c` (c >= 0, evaluated once) is a load of `-c` times the joint's rate: N·m per
+  rad/s on a revolute, N per model unit per second on a slider. It is carried as a state load on its
+  own joint with period 0 and table `[c]` (`pm_motion::damper` reads it back; `StateLoad::at` gives
+  0 for it). In a kinematic study it adds `c` times the driven rate to the driver effort.
 - Mass: `density(solid, kg_per_m3)` on a solid or component; otherwise the material default (metal
   7850, plastic 1200, wood 600, glass 2500, matte 1000). `Scene::densities` has one entry per part,
   in part order, always filled.

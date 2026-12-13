@@ -51,11 +51,16 @@ body (None = ground) and `part_transforms(frame)` gives one `Mat4` per mesh, rea
   studies use `pm_motion::run` plus `driver_efforts`; dynamic ones `pm_sim::simulate`. Mass
   properties (`mass_props`) come from mesh volume (signed-tetra integrals), the part's density
   (`Scene::densities`) and the scene unit; a body with no closed volume gets a token 1 g mass and a
-  note in `MotionResult::notes`. For dynamic studies only parts under 4000 triangles collide.
+  note in `MotionResult::notes`. For dynamic studies only parts under 4000 triangles collide, and
+  the physics step is at most 1/16000 s (`substeps = ceil(16000 / fps)`, 8..64): impulse joints
+  under kN gas loads open up roughly as 1/substeps^2 (one cylinder at 500 fps: 1.9 mm gap at 8
+  substeps, 0.12 mm at 32).
 - `pose(mechanism, &[(joint, value)])` / `pose_from(.., guess)`: hand-posed mechanism (radians for
   revolutes, model units for sliders) with per-part transforms; pass the previous frame as `guess`.
 - `render_png_at(view, w, h, motion: Option<(study, seconds)>, section: Option<SectionPlane>)`:
-  one PNG; the camera frames the whole motion, so successive times share one view.
+  one PNG; the camera frames the whole motion, so successive times share one view. With a section,
+  the camera frames what stays visible: each part's box (posed, over the motion) cut back to the kept
+  side of the plane, and parts wholly beyond it left out. `pm build --png --section` does the same.
   `render_motion_frames` renders many frames with one renderer (about 5 ms a frame at 640x480);
   `encode_gif` makes a looping GIF in-process.
 - `parse_section("x=12.5,flip,nocaps,hatch")`: offset in model units; the half-space beyond it
