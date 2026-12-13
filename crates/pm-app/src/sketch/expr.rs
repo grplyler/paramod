@@ -7,44 +7,61 @@
 pub struct Field {
     pub text: String,
     pub cursor: usize,
+    /// The whole text is selected (a field opened on an existing value): the next typed character,
+    /// Backspace or Delete replaces it, a cursor key keeps it.
+    pub all: bool,
 }
 
 impl Field {
     pub fn new(text: &str) -> Self {
-        Self { text: text.to_string(), cursor: text.chars().count() }
+        Self { text: text.to_string(), cursor: text.chars().count(), all: !text.is_empty() }
     }
     fn byte(&self, chars: usize) -> usize {
         self.text.char_indices().nth(chars).map_or(self.text.len(), |(i, _)| i)
     }
     pub fn insert(&mut self, s: &str) {
+        if std::mem::take(&mut self.all) {
+            self.text.clear();
+            self.cursor = 0;
+        }
         let s: String = s.chars().filter(|c| !c.is_control()).collect();
         let at = self.byte(self.cursor);
         self.text.insert_str(at, &s);
         self.cursor += s.chars().count();
     }
     pub fn backspace(&mut self) {
-        if self.cursor > 0 {
+        if std::mem::take(&mut self.all) {
+            self.text.clear();
+            self.cursor = 0;
+        } else if self.cursor > 0 {
             let (a, b) = (self.byte(self.cursor - 1), self.byte(self.cursor));
             self.text.replace_range(a..b, "");
             self.cursor -= 1;
         }
     }
     pub fn delete(&mut self) {
-        if self.cursor < self.text.chars().count() {
+        if std::mem::take(&mut self.all) {
+            self.text.clear();
+            self.cursor = 0;
+        } else if self.cursor < self.text.chars().count() {
             let (a, b) = (self.byte(self.cursor), self.byte(self.cursor + 1));
             self.text.replace_range(a..b, "");
         }
     }
     pub fn left(&mut self) {
+        self.all = false;
         self.cursor = self.cursor.saturating_sub(1);
     }
     pub fn right(&mut self) {
+        self.all = false;
         self.cursor = (self.cursor + 1).min(self.text.chars().count());
     }
     pub fn home(&mut self) {
+        self.all = false;
         self.cursor = 0;
     }
     pub fn end(&mut self) {
+        self.all = false;
         self.cursor = self.text.chars().count();
     }
     pub fn before_cursor(&self) -> &str {

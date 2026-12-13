@@ -238,12 +238,26 @@ impl Workspace {
         self.tools.sketch = Some(name.to_string());
         self.tools.focus_sketch = true;
         self.tools.sketch_error = None;
-        let params: Vec<String> = self.snap.params.iter().map(|p| p.name.clone()).collect();
+        let params = self.param_values();
         self.sketch_ed.update(cx, |e, cx| {
-            e.set_params(params, cx);
+            e.set_param_values(params, cx);
             e.set_doc(doc, cx);
+            e.refit();
         });
         cx.notify();
+    }
+
+    /// Numeric params with their current values, for the sketch editor's expression fields.
+    /// Bool and choice params have no number and are left out.
+    pub(super) fn param_values(&self) -> Vec<(String, f64)> {
+        self.snap
+            .params
+            .iter()
+            .filter_map(|p| match &p.value {
+                Value::Num(v) => Some((p.name.clone(), *v)),
+                _ => None,
+            })
+            .collect()
     }
 
     pub(super) fn exit_sketch(&mut self, cx: &mut Context<Self>) {
@@ -276,10 +290,9 @@ impl Workspace {
         if let Some(name) = self.tools.sketch.clone() {
             match self.sketch_doc(&name).cloned() {
                 Some(doc) => {
-                    let params: Vec<String> =
-                        self.snap.params.iter().map(|p| p.name.clone()).collect();
+                    let params = self.param_values();
                     self.sketch_ed.update(cx, |e, cx| {
-                        e.set_params(params, cx);
+                        e.set_param_values(params, cx);
                         e.set_doc(doc, cx);
                     });
                 }

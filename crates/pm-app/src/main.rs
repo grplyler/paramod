@@ -2,6 +2,7 @@
 mod chat;
 mod doc;
 mod editor;
+mod settings;
 mod sketch;
 mod theme;
 mod viewport;
@@ -56,6 +57,10 @@ fn main() {
     };
     if let Some(e) = &open_err {
         eprintln!("paramod: {e}");
+    }
+    let mut engine = engine;
+    if let Some(sheet) = settings::load_sheet() {
+        engine.set_default_sheet(sheet);
     }
     let engine = engine.shared();
 

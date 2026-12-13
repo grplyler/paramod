@@ -542,10 +542,25 @@ fn expression_checking_uses_the_language() {
 }
 
 #[test]
+fn field_selected_text_is_replaced_by_typing() {
+    use super::expr::*;
+    let mut f = Field::new("40");
+    f.insert("w");
+    assert_eq!((f.text.as_str(), f.cursor, f.all), ("w", 1, false));
+    let mut g = Field::new("40");
+    g.backspace();
+    assert_eq!((g.text.as_str(), g.cursor), ("", 0));
+    assert!(!Field::new("").all);
+}
+
+#[test]
 fn field_editing_and_completion() {
     use super::expr::*;
     let mut f = Field::new("wid");
     assert_eq!(f.cursor, 3);
+    assert!(f.all, "a field opened on text has it selected");
+    f.left(); // a cursor key keeps the text and drops the selection
+    f.right();
     f.insert("th");
     assert_eq!(f.text, "width");
     f.left();

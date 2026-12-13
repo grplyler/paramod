@@ -20,6 +20,9 @@ const WINID_SRC: &str = include_str!("../../tools/winid.swift");
 /// Compile the window-id helper (once per out dir) and copy the model to work on.
 pub fn prepare(out: &std::path::Path, model: Option<&str>) -> (Option<PathBuf>, Option<PathBuf>) {
     let _ = std::fs::create_dir_all(out);
+    // Never touch the user's real ~/.config/paramod/settings.toml.
+    let _ = std::fs::remove_file(out.join("settings.toml"));
+    crate::settings::use_file(out.join("settings.toml"));
     start_fake_api();
     let src = out.join("winid.swift");
     let bin = out.join("winid");
@@ -173,6 +176,45 @@ impl Drv {
         self.down(at, MouseButton::Left, Modifiers::default()).await;
         self.up(at, MouseButton::Left, Modifiers::default()).await;
         self.sleep(60).await;
+    }
+
+    /// A real double click: two press/release pairs, the second with `click_count` 2.
+    async fn dclick(&self, (x, y): Pt) {
+        self.mv((x, y), false).await;
+        for n in 1..=2 {
+            self.dispatch(PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: p(x, y),
+                modifiers: Modifiers::default(),
+                click_count: n,
+                first_mouse: false,
+            }));
+            self.sleep(25).await;
+            self.dispatch(PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: p(x, y),
+                modifiers: Modifiers::default(),
+                click_count: n,
+            }));
+            self.sleep(25).await;
+        }
+        self.sleep(80).await;
+    }
+
+    /// Window position of sketch point `(x, y)` on the open sketch canvas.
+    fn sk(&self, x: f64, y: f64) -> Pt {
+        self.read(|w, cx| {
+            let (v, b, _) = w.sketch_ed.read(cx).probe();
+            let s = v.to_screen([x, y]);
+            (f32::from(b.origin.x) + s[0] as f32, f32::from(b.origin.y) + s[1] as f32)
+        })
+    }
+
+    fn sketch_dof(&self) -> (usize, usize, bool) {
+        self.read(|w, cx| {
+            let doc = w.sketch_ed.read(cx).doc();
+            (doc.entities.len(), doc.solved.dof, doc.solved.converged)
+        })
     }
 
     /// Press at `from`, move through `steps` intermediate points with the button held, release at `to`.
@@ -344,6 +386,13 @@ const SHIFT: Modifiers = Modifiers {
     platform: false,
     function: false,
 };
+const ALT: Modifiers = Modifiers {
+    control: false,
+    alt: true,
+    shift: false,
+    platform: false,
+    function: false,
+};
 const CTRL: Modifiers = Modifiers {
     control: true,
     alt: false,
@@ -367,6 +416,31 @@ const TOGGLE_X: f32 = 27.;
 const TOGGLE_Y: f32 = 299.;
 const SELECT_X: f32 = 100.;
 const SELECT_Y: f32 = 354.;
+// Sketch toolbar (window coordinates = screenshot y - 32): tool bar, constraint bar.
+const SKETCH_BAR_Y: f32 = 53.;
+const CONSTRAINT_Y: f32 = 83.;
+const FINISH_X: f32 = 1044.;
+// Parts tree (see 40-assembly-tree.png): window y of the first row, eye column.
+const TREE_ROW0_Y: f32 = 69.;
+const TREE_EYE_X: f32 = 28.;
+// Parameters manager (no sketches in the model) and the Add parameter dialog.
+const PARAM_PLUS_X: f32 = 261.;
+const PARAM_HEADER_Y: f32 = 182.;
+const DIALOG_FIELD_X: f32 = 720.;
+const DIALOG_VALUE_Y: f32 = 427.;
+const DIALOG_ADD_X: f32 = 870.;
+const DIALOG_BUTTON_Y: f32 = 593.;
+// Drawings tab: the sheet-size selector (see 10-drawings.png, window y = screenshot y - 32).
+const SHEET_SELECT_X: f32 = 634.;
+const SHEET_SELECT_Y: f32 = 648.;
+const FIX_X: f32 = 919.;
+
+/// Screen position (canvas pixels) of the dimension label whose expression is `expr`.
+fn overlay_label(doc: &pm_core::SketchDoc, view: &crate::sketch::model::View2, expr: &str) -> Option<[f64; 2]> {
+    let items = crate::sketch::overlay::layout(doc, view);
+    let ci = doc.constraints.iter().position(|c| c.kind.is_dimension() && c.expr.as_deref() == Some(expr))?;
+    items.iter().find(|i| i.ci == ci && i.dim).map(|i| i.rect.center())
+}
 
 async fn script(d: &mut Drv) {
     if true {
@@ -856,12 +930,12 @@ async fn script(d: &mut Drv) {
         d.shot("10b-drawings-scrolled").await;
         d.scroll((700., 760.), ScrollDelta::Lines(point(0., 12.)), NONE);
         d.sleep(200).await;
-        d.click((545., 648.)).await; // Fit height
+        d.click((774., 648.)).await; // Fit height
         d.sleep(300).await;
         let fit = d.read(|w, _| w.sheet_fit_height);
         d.check("drawings tab: Fit height toggles", fit, "");
         d.shot("10c-drawings-fit-height").await;
-        d.click((545., 648.)).await;
+        d.click((774., 648.)).await;
         let rev_before = d.read(|w, _| w.sheets.rev);
         d.act(|w, _, cx| w.set_param("height", Value::Num(44.0), cx));
         d.idle().await;
@@ -880,6 +954,47 @@ async fn script(d: &mut Drv) {
             ),
         );
         d.shot("11-drawings-updated").await;
+        // Sheet size selector: Letter by default, pick A3, the engine and settings.toml follow.
+        // (housing has its own `sheet A3` line, which always wins; use a drawing without one.)
+        d.act(|w, _, _| w.open_path(PathBuf::from("examples/sketch_plate.pmod")));
+        d.idle().await;
+        d.click((457., TAB_Y)).await;
+        d.until(30_000, |w, _| !w.sheets.items.is_empty() && w.sheets.rev == Some(w.snap.revision)).await;
+        d.sleep(300).await;
+        let first = d.read(|w, _| w.sheets.items.first().map(|s| s.aspect));
+        d.check(
+            "sheet size: default is Letter",
+            d.read(|w, _| w.sheet_size == pm_core::SheetSize::Letter)
+                && d.read(|w, _| doc::lock(&w.engine).default_sheet()) == pm_core::SheetSize::Letter,
+            format!("aspect {first:?}"),
+        );
+        d.click((SHEET_SELECT_X, SHEET_SELECT_Y)).await;
+        let open = d.read(|w, _| w.open_select.as_deref() == Some("sheet"));
+        d.check("sheet size: the selector opens", open, "");
+        d.shot("12-sheet-select-open").await;
+        // The list opens upward here (the select is at the bottom of the window): A3 is the
+        // second row, see 12-sheet-select-open.png.
+        let rev_before = d.read(|w, _| w.sheets.rev);
+        d.click((614., 597.)).await;
+        d.idle().await;
+        let picked = d.read(|w, _| doc::lock(&w.engine).default_sheet());
+        d.check("sheet size: picking A3 sets Engine::default_sheet", picked == pm_core::SheetSize::A3, format!("{picked:?}"));
+        let synced = d.until(30_000, |w, _| w.sheets.rev == Some(w.snap.revision) && w.sheets.rev != rev_before && !w.sheets.items.is_empty()).await;
+        let second = d.read(|w, _| w.sheets.items.first().map(|s| s.aspect));
+        d.check("sheet size: the sheets are redrawn", synced, format!("aspect {first:?} -> {second:?}"));
+        d.shot("13-sheet-a3").await;
+        let saved = crate::settings::path().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+        d.check("sheet size: remembered in settings.toml", saved.contains("sheet_size = \"A3\""), saved.replace('\n', " | "));
+        // a new document keeps the choice (the engine is replaced on New/Open)
+        d.act(|w, _, _| w.doc.send(Request::New));
+        d.idle().await;
+        let kept = d.read(|w, _| doc::lock(&w.engine).default_sheet());
+        d.check("sheet size: kept across New", kept == pm_core::SheetSize::A3, format!("{kept:?}"));
+        // back to the working model and the default sheet for the sections that follow
+        d.act(|w, _, cx| w.set_sheet_size(pm_core::SheetSize::Letter, cx));
+        let work = d.out.join("work.pmod");
+        d.act(move |w, _, _| w.open_path(work));
+        d.idle().await;
     }
     if d.want("menus") {
         // ---- console, export menu, examples menu ----
@@ -947,16 +1062,23 @@ async fn script(d: &mut Drv) {
             (ExportFormat::Svg, "svg", "<svg"),
             (ExportFormat::Png, "png", "PNG"),
         ] {
-            let path = dir.join(format!("model.{ext}"));
+            let mut path = dir.join(format!("model.{ext}"));
             let p2 = path.clone();
             d.act(move |w, _, cx| w.export_to(fmt, p2, cx));
+            // A multi-sheet SVG export writes `model-1.svg`, `model-2.svg`, ...
+            let stem = format!("model.{ext}");
+            let numbered = format!("model-1.{ext}");
             let ok = d
                 .until(60_000, |w, _| {
                     w.log.iter().any(|l| {
-                        l.text.starts_with("Exported") && l.text.contains(&format!("model.{ext}"))
+                        l.text.starts_with("Exported")
+                            && (l.text.contains(&stem) || l.text.contains(&numbered))
                     })
                 })
                 .await;
+            if !path.exists() && dir.join(&numbered).exists() {
+                path = dir.join(&numbered);
+            }
             let bytes = std::fs::read(&path).unwrap_or_default();
             let head = String::from_utf8_lossy(&bytes[..bytes.len().min(400)]).to_string();
             d.check(
@@ -1006,7 +1128,7 @@ async fn script(d: &mut Drv) {
         d.act(|w, _, _| w.doc.send(Request::New));
         d.idle().await;
         let s3 = saved.clone();
-        d.act(move |w, _, _| w.doc.send(Request::Open(s3)));
+        d.act(move |w, _, _| w.open_path(s3));
         let reopened = d
             .until(15_000, |w, _| {
                 w.snap.path.is_some() && w.snap.source.contains("edited by selftest")
@@ -1306,9 +1428,247 @@ async fn script(d: &mut Drv) {
         d.shot("39-after-join").await;
     }
 
+
+    if d.want("sketchloop") {
+        // ---- the live sketch loop with real mouse and keys (T29): New sketch -> rectangle and
+        // circle -> dimension with param expressions -> fully constrained -> Finish -> extrude as
+        // a new part -> change the param and the part follows -> edit a dimension by double click
+        use super::tools::DialogKind;
+        let src = "unit mm\nparam w = 40 [10..100] \"Width\"\nparam h = 25 [5..60] \"Height\"\npart \"pin\" = cyl(d = 4, h = 4) |> move(-30, -30, 0)\n".to_string();
+        d.act(move |w, _, cx| w.open_example(src, cx));
+        d.idle().await;
+        d.sleep(400).await;
+        d.act(|w, win, cx| {
+            w.open_dialog(DialogKind::NewSketch, win, cx);
+            if let Some(d) = w.tools.dialog.as_mut() {
+                d.plane = 0;
+            }
+        });
+        d.act(|w, _, cx| w.submit_dialog(cx));
+        d.idle().await;
+        let in_mode = d.until(8_000, |w, _| w.tools.sketch.is_some()).await;
+        d.check("loop: New sketch enters sketch mode", in_mode, "");
+        d.sleep(400).await;
+        // Rectangle from the origin: the first corner snaps to it.
+        d.key("r").await;
+        let (a, b) = (d.sk(0., 0.), d.sk(40., 25.));
+        d.click(a).await;
+        d.click(b).await;
+        d.idle().await;
+        let (n, dof, _) = d.sketch_dof();
+        d.check("loop: Rectangle draws 4 lines", n == 4, format!("entities={n} dof={dof}"));
+        d.key("f").await;
+        d.key("c").await;
+        let (c0, c1) = (d.sk(28., 12.), d.sk(33., 12.));
+        d.click(c0).await;
+        d.click(c1).await;
+        d.idle().await;
+        let (n, dof, _) = d.sketch_dof();
+        d.check("loop: Circle adds a fifth entity", n == 5, format!("entities={n} dof={dof}"));
+        d.shot("50-sketch-drawn").await;
+        // Dimension tool: bottom line = w, left line = h, circle = h / 5 (param expressions).
+        d.key("d").await;
+        for (at, text) in [((20., 0.), "w"), ((0., 12.), "h"), ((33., 12.), "h / 5")] {
+            let p0 = d.sk(at.0, at.1);
+            d.click(p0).await;
+            if at.0 != 33. {
+                d.key("enter").await; // a line waits for a second pick; Enter takes its length
+            }
+            let open = d.read(|w, cx| w.sketch_ed.read(cx).probe().2);
+            d.check(&format!("loop: Dimension at ({},{}) opens the expression field", at.0, at.1), open, "");
+            if at.0 == 20. {
+                d.shot("51-dimension-field").await;
+            }
+            d.type_text(text).await;
+            d.key("enter").await;
+            d.idle().await;
+        }
+        let dims: Vec<(String, Option<f64>)> = d.read(|w, cx| {
+            w.sketch_ed.read(cx).doc().constraints.iter().filter(|c| c.kind.is_dimension()).map(|c| (c.expr.clone().unwrap_or_default(), c.value)).collect()
+        });
+        d.check("loop: three dimensions with their expressions", dims.len() == 3 && dims.iter().any(|x| x.0 == "w") && dims.iter().any(|x| x.0 == "h / 5"), format!("{dims:?}"));
+        // Pin the circle's centre with Fix (select it, press the Fix button).
+        d.key("escape").await;
+        let ctr = d.sk(28., 12.);
+        d.click(ctr).await;
+        let sel = d.read(|w, cx| format!("{:?} tool={:?}", w.sketch_ed.read(cx).selection(), w.sketch_ed.read(cx).tool()));
+        d.note("selection before Fix", sel);
+        d.shot("52-before-fix").await;
+        d.click((FIX_X, CONSTRAINT_Y)).await;
+        d.idle().await;
+        let (n, dof, conv) = d.sketch_dof();
+        d.shot("53-constrained").await;
+        d.check("loop: sketch is fully constrained (0 dof)", n == 5 && dof == 0 && conv, format!("entities={n} dof={dof} converged={conv}"));
+        // Finish sketch with the button, then extrude as a new part.
+        d.click((FINISH_X, SKETCH_BAR_Y)).await;
+        let out = d.until(3_000, |w, _| w.tools.sketch.is_none()).await;
+        d.check("loop: Finish sketch button returns to 3D", out, "");
+        d.act(|w, win, cx| {
+            w.open_dialog(DialogKind::Extrude, win, cx);
+            let ins = w.tools.dialog.as_ref().map(|d| d.inputs.clone()).unwrap_or_default();
+            ins[0].update(cx, |e, cx| e.set_text("10", cx));
+            w.submit_dialog(cx);
+        });
+        d.idle().await;
+        d.sleep(400).await;
+        d.note("source after extrude", d.read(|w, _| w.snap.source.replace('\n', " | ")));
+        let part = |d: &Drv| d.read(|w, _| w.snap.summary.parts.iter().find(|p| p.name == "extrude1").map(|p| (p.size, p.volume)));
+        let pv = part(d);
+        let want_vol = (40. * 25. - std::f64::consts::PI * 25.) * 10.;
+        d.check(
+            "loop: extruded part is 40 x 25 x 10 with a hole of r=5 (h / 5)",
+            pv.is_some_and(|(s, v)| (s[0] - 40.).abs() < 0.1 && (s[1] - 25.).abs() < 0.1 && (s[2] - 10.).abs() < 0.1 && (v - want_vol).abs() < want_vol * 0.02),
+            format!("{pv:?} want volume ~{want_vol:.0}"),
+        );
+        d.shot("54-extruded").await;
+        // Change the params and the part follows.
+        d.act(|w, _, _| w.doc.send(Request::SetParam("w".into(), Value::Num(60.))));
+        d.idle().await;
+        d.sleep(300).await;
+        let pv = part(d);
+        d.check("loop: changing param w to 60 widens the extruded part", pv.is_some_and(|(s, _)| (s[0] - 60.).abs() < 0.1 && (s[1] - 25.).abs() < 0.1), format!("{pv:?}"));
+        d.act(|w, _, _| w.doc.send(Request::SetParam("h".into(), Value::Num(35.))));
+        d.idle().await;
+        d.sleep(300).await;
+        let pv = part(d);
+        d.check("loop: changing param h to 35 changes depth and the circle follows", pv.is_some_and(|(s, v)| (s[1] - 35.).abs() < 0.1 && v < 60. * 35. * 10. - 100.), format!("{pv:?}"));
+        d.shot("55-param-followed").await;
+        // Re-enter the sketch and edit the `w` dimension by double click.
+        d.act(|w, _, cx| w.enter_sketch("sketch1", cx));
+        d.sleep(500).await;
+        d.shot("56-reentered").await;
+        let label = d.read(|w, cx| {
+            let ed = w.sketch_ed.read(cx);
+            let (v, b, _) = ed.probe();
+            overlay_label(ed.doc(), &v, "w").map(|r| (f32::from(b.origin.x) + r[0] as f32, f32::from(b.origin.y) + r[1] as f32))
+        });
+        if let Some(at) = label {
+            d.dclick(at).await;
+            let open = d.read(|w, cx| w.sketch_ed.read(cx).probe().2);
+            d.check("loop: double-clicking a dimension opens its field", open, format!("{at:?}"));
+            d.shot("57-dimension-edit").await;
+            d.type_text("w / 2").await; // the field opens with its value selected: typing replaces it
+            d.key("enter").await;
+            d.idle().await;
+            d.sleep(300).await;
+            let pv = part(d);
+            d.check("loop: edited dimension (w / 2) now drives the part: 30 wide", pv.is_some_and(|(s, _)| (s[0] - 30.).abs() < 0.1), format!("{pv:?}"));
+            d.act(|w, _, _| w.doc.send(Request::SetParam("w".into(), Value::Num(80.))));
+            d.idle().await;
+            d.sleep(300).await;
+            let pv = part(d);
+            d.check("loop: and follows the param again: w = 80 gives 40 wide", pv.is_some_and(|(s, _)| (s[0] - 40.).abs() < 0.1), format!("{pv:?}"));
+        } else {
+            d.check("loop: found the w dimension label", false, "no overlay item");
+        }
+        d.act(|w, _, cx| w.exit_sketch(cx));
+    }
+
+
+    if d.want("paramsui") {
+        // ---- parameters manager with real clicks and typing (T29): + dialog, rename, delete ----
+        let src = "unit mm\nparam w = 40 [10..100] \"Width\"\nparam t = 6 [2..20] \"Thick\"\npart \"base\" = box(w, w, t)\n".to_string();
+        d.act(move |w, _, cx| w.open_example(src, cx));
+        d.idle().await;
+        d.sleep(400).await;
+        d.shot("60-params-before").await;
+        d.click((PARAM_PLUS_X, PARAM_HEADER_Y)).await;
+        let open = d.read(|w, _| w.tools.dialog.is_some());
+        d.check("params ui: the + button opens the Add parameter dialog", open, "");
+        d.type_text("gap").await;
+        d.click((DIALOG_FIELD_X, DIALOG_VALUE_Y)).await;
+        d.key("cmd-a").await; // the value field starts with 10: select it, then type over it
+        d.type_text("3").await;
+        d.shot("61-params-typed").await;
+        d.click((DIALOG_ADD_X, DIALOG_BUTTON_Y)).await;
+        d.idle().await;
+        let added = d.until(5_000, |w, _| w.snap.params.iter().any(|p| p.name == "gap")).await;
+        d.check("params ui: typing a name and value and clicking Add adds the param", added && num_of(d.param("gap")) == 3., format!("{:?}", d.param("gap")));
+        d.shot("62-params-added").await;
+        // rename through the pencil: the name becomes a field; Enter applies
+        d.click((47., 344.)).await;
+        d.key("cmd-a").await;
+        d.type_text("clearance").await;
+        d.shot("63-params-renaming").await;
+        d.key("enter").await;
+        d.idle().await;
+        let renamed = d.until(5_000, |w, _| w.snap.params.iter().any(|p| p.name == "clearance") && !w.snap.params.iter().any(|p| p.name == "gap")).await;
+        d.check("params ui: pencil, typing a new name and Enter renames the param", renamed, format!("{:?}", d.read(|w, _| w.snap.params.iter().map(|p| p.name.clone()).collect::<Vec<_>>())));
+        d.shot("64-params-renamed").await;
+        // delete: the cross on a used param is refused with the lines using it, on an unused one removes it
+        d.click((56., 210.)).await;
+        let refused = d.until(5_000, |w, _| w.tools.op_errors.contains_key("w")).await;
+        let still = d.read(|w, _| w.snap.params.iter().any(|p| p.name == "w"));
+        d.check("params ui: the cross on a used param is refused and the param stays", refused && still, format!("{:?}", d.read(|w, _| w.tools.op_errors.get("w").cloned())));
+        d.shot("65-params-refused").await;
+        d.click((101., 373.)).await; // the refusal above pushed the rows down by 30
+        d.idle().await;
+        let gone = d.until(5_000, |w, _| !w.snap.params.iter().any(|p| p.name == "clearance")).await;
+        d.check("params ui: the cross on an unused param removes it", gone, "");
+    }
+
+
+    if d.want("assemblyui") {
+        // ---- assembly tree with real clicks (T29): collapse, eye, isolate (alt-click), select ----
+        d.act(|w, _, _| w.open_path(PathBuf::from("examples/table.pmod")));
+        d.idle().await;
+        d.sleep(800).await;
+        d.shot("70-tree-open").await;
+        let leaves = d.read(|w, _| w.first_assembly().map(|a| a.1.len()).unwrap_or(0));
+        d.check("assembly ui: the table opens with its instances listed", leaves >= 5, format!("{leaves} leaves"));
+        // collapse and expand by clicking the assembly row
+        d.click((120., TREE_ROW0_Y)).await;
+        let c1 = d.read(|w, _| w.tools.collapsed.len());
+        d.shot("71-tree-collapsed").await;
+        d.click((120., TREE_ROW0_Y)).await;
+        let c2 = d.read(|w, _| w.tools.collapsed.len());
+        d.check("assembly ui: clicking the assembly row collapses then expands it", c1 == 1 && c2 == 0, format!("collapsed {c1} then {c2}"));
+        // eye on the first leg
+        let leg1_y = TREE_ROW0_Y + 26. * 2.;
+        d.click((TREE_EYE_X, leg1_y)).await;
+        let h1 = d.read(|w, _| w.hidden_parts().len());
+        let collapsed_by_eye = d.read(|w, _| w.tools.collapsed.len());
+        d.shot("72-tree-leg-hidden").await;
+        d.click((TREE_EYE_X, leg1_y)).await;
+        let h2 = d.read(|w, _| w.hidden_parts().len());
+        d.check("assembly ui: the eye hides one instance and shows it again", h1 == 1 && h2 == 0 && collapsed_by_eye == 0, format!("hidden {h1} then {h2}, collapsed {collapsed_by_eye}"));
+        // eye on the assembly hides every instance
+        d.click((14., TREE_ROW0_Y)).await;
+        let all = d.read(|w, _| w.hidden_parts().len());
+        d.shot("73-tree-all-hidden").await;
+        d.click((14., TREE_ROW0_Y)).await;
+        let none = d.read(|w, _| w.hidden_parts().len());
+        d.check("assembly ui: the eye on the assembly hides all of its instances", all == leaves && none == 0, format!("{all} of {leaves} hidden, then {none}"));
+        // alt-click isolates one instance
+        let leg3_y = TREE_ROW0_Y + 26. * 4.;
+        let at = (120., leg3_y);
+        d.mv(at, false).await;
+        d.down(at, MouseButton::Left, ALT).await;
+        d.up(at, MouseButton::Left, ALT).await;
+        d.sleep(200).await;
+        let iso = d.read(|w, _| (w.hidden_parts().len(), w.tools.isolated.clone()));
+        d.shot("74-tree-isolated").await;
+        d.check("assembly ui: alt-click isolates that instance", iso.0 + 1 == leaves && iso.1.is_some(), format!("{} hidden of {leaves}, isolated {:?}", iso.0, iso.1));
+        d.mv(at, false).await;
+        d.down(at, MouseButton::Left, ALT).await;
+        d.up(at, MouseButton::Left, ALT).await;
+        d.sleep(200).await;
+        let back = d.read(|w, _| w.hidden_parts().len());
+        d.check("assembly ui: alt-click again brings everything back", back == 0, format!("{back} hidden"));
+        // click a row to select its instance in the viewport
+        let leg2_y = TREE_ROW0_Y + 26. * 3.;
+        d.click((120., leg2_y)).await;
+        let sel = d.read(|w, cx| w.viewport.read(cx).selected());
+        d.shot("75-tree-selected").await;
+        d.check("assembly ui: clicking an instance row selects it in the viewport", sel.is_some(), format!("{sel:?}"));
+        d.click((120., leg2_y)).await;
+        let sel2 = d.read(|w, cx| w.viewport.read(cx).selected());
+        d.check("assembly ui: clicking it again clears the selection", sel2.is_none(), format!("{sel2:?}"));
+    }
+
     if d.want("assembly") {
         // ---- assembly tree on the bundled table example (real file, so its imports resolve) ----
-        d.act(|w, _, _| w.doc.send(Request::Open(PathBuf::from("examples/table.pmod"))));
+        d.act(|w, _, _| w.open_path(PathBuf::from("examples/table.pmod")));
         d.idle().await;
         d.sleep(600).await;
         let asm = d.read(|w, _| w.first_assembly());

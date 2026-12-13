@@ -3,6 +3,7 @@
 use crate::chat::ChatPanel;
 use crate::doc::{self, DocMsg, DocWorker, LogLevel, Request, Snapshot};
 use crate::editor::{EditorEvent, EditorOpts, TextEditor};
+use crate::settings;
 use crate::theme::Theme;
 use crate::sketch::SketchEditor;
 use crate::viewport::{Viewport, ViewportEvent};
@@ -161,6 +162,10 @@ pub struct Workspace {
     right_open: bool,
     drawer_open: bool,
     drawer_tab: usize,
+    /// The next snapshot is a different document: frame it in the viewport.
+    refit: bool,
+    /// The sheet drawings without a `sheet` line use (settings.toml `sheet_size`).
+    sheet_size: pm_core::SheetSize,
     drag: Option<Drag>,
 
     param_drafts: HashMap<String, Value>,
@@ -190,6 +195,7 @@ impl Focusable for Workspace {
 impl Workspace {
     pub fn new(engine: SharedEngine, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<DocMsg>();
+        let sheet_size = doc::lock(&engine).default_sheet();
         let doc = DocWorker::start(engine.clone(), tx);
         cx.spawn(async move |this, cx| {
             while let Some(msg) = rx.next().await {
@@ -270,6 +276,8 @@ impl Workspace {
             right_open: true,
             drawer_open: true,
             drawer_tab: 0,
+            refit: false,
+            sheet_size,
             drag: None,
             param_drafts: HashMap::new(),
             param_inputs: HashMap::new(),
@@ -357,9 +365,23 @@ impl Workspace {
         if self.selected_part.is_some_and(|i| i >= s.parts.len()) {
             self.selected_part = None;
         }
+        // A different document (New, Open, an example): frame it instead of keeping the camera
+        // of whatever was open before.
+        let new_doc =
+            std::mem::take(&mut self.refit) || s.revision < self.snap.revision;
         self.snap = s;
+        if new_doc {
+            // refusals (a param that is still used, ...) belong to the document they came from
+            self.tools.op_errors.clear();
+            self.tools.hidden.clear();
+            self.tools.collapsed.clear();
+            self.tools.isolated = None;
+        }
         if meshes_changed {
             self.push_meshes(cx);
+            if new_doc {
+                self.viewport.update(cx, |v, cx| v.fit(cx));
+            }
         }
         self.tools_after_snapshot(cx);
         if sync {
@@ -445,8 +467,15 @@ impl Workspace {
     fn new_file(&mut self, _: &NewFile, _: &mut Window, cx: &mut Context<Self>) {
         self.pending_edit = false;
         self.busy = false; // let the new source land in the editor
+        self.refit = true;
         self.doc.send(Request::New);
         cx.notify();
+    }
+
+    /// Open a model from disk and frame it.
+    pub(crate) fn open_path(&mut self, p: PathBuf) {
+        self.refit = true;
+        self.doc.send(Request::Open(p));
     }
 
     fn open_file(&mut self, _: &OpenFile, _: &mut Window, cx: &mut Context<Self>) {
@@ -463,7 +492,7 @@ impl Workspace {
                 let _ = this.update(cx, |w, cx| {
                     w.pending_edit = false;
                     w.edit_task = None;
-                    w.doc.send(Request::Open(p));
+                    w.open_path(p);
                     cx.notify();
                 });
             }
@@ -591,6 +620,7 @@ impl Workspace {
         self.pending_edit = false;
         self.edit_task = None;
         self.busy = false; // let the new source land in the editor
+        self.refit = true;
         self.doc.send(Request::NewFrom(src));
         cx.notify();
     }
@@ -1247,6 +1277,61 @@ impl Workspace {
         list
     }
 
+    /// The default sheet size for drawings that have no `sheet` line; remembered in
+    /// settings.toml and applied to the engine.
+    fn render_sheet_select(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let opts: Vec<SharedString> = pm_core::SheetSize::ALL
+            .iter()
+            .map(|z| {
+                let (w, h) = z.mm();
+                SharedString::from(format!("{} ({:.0} x {:.0} mm)", z.name(), w, h))
+            })
+            .collect();
+        let cur = pm_core::SheetSize::ALL.iter().position(|z| *z == self.sheet_size);
+        let open = self.open_select.as_deref() == Some("sheet");
+        let (w1, w2) = (cx.entity().downgrade(), cx.entity().downgrade());
+        div().w(px(190.)).flex().child(widgets::select(
+            "sheet",
+            &opts,
+            cur,
+            open,
+            move |_, cx| {
+                let _ = w1.update(cx, |w, cx| {
+                    w.open_select = if w.open_select.as_deref() == Some("sheet") {
+                        None
+                    } else {
+                        Some("sheet".into())
+                    };
+                    cx.notify();
+                });
+            },
+            move |i, _, cx| {
+                let _ = w2.update(cx, |w, cx| {
+                    w.open_select = None;
+                    w.set_sheet_size(pm_core::SheetSize::ALL[i], cx);
+                });
+            },
+        ))
+    }
+
+    pub(crate) fn set_sheet_size(&mut self, z: pm_core::SheetSize, cx: &mut Context<Self>) {
+        if self.sheet_size != z {
+            self.sheet_size = z;
+            self.doc.send(Request::SetSheet(z));
+            match settings::save_sheet(z) {
+                Ok(p) => self.push_log(
+                    LogLevel::Info,
+                    format!("Default sheet is now {} (saved to {})", z.name(), p.display()),
+                ),
+                Err(e) => self.push_log(
+                    LogLevel::Warn,
+                    format!("Default sheet is now {}, but settings.toml was not written: {e}", z.name()),
+                ),
+            }
+        }
+        cx.notify();
+    }
+
     fn render_drawings(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         self.ensure_sheets(cx);
         let mut list = widgets::scroll_list("drawings")
@@ -1270,6 +1355,14 @@ impl Workspace {
                     button("dr-svg", "Export SVG…")
                         .on_click(cx.listener(|w, _, _, cx| w.export(ExportFormat::Svg, cx))),
                 )
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(Theme::text_faint())
+                        .ml(px(6.))
+                        .child("Sheet"),
+                )
+                .child(self.render_sheet_select(cx))
                 .child(
                     button(
                         "dr-fit",

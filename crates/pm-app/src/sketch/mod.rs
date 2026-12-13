@@ -159,6 +159,16 @@ impl SketchEditor {
     pub fn doc(&self) -> &SketchDoc {
         &self.doc
     }
+    /// Fit the view to the geometry on the next paint (entering sketch mode on a sketch that
+    /// changed while it was closed).
+    pub fn refit(&mut self) {
+        self.need_fit = true;
+    }
+    /// For the self-test: the canvas view and its bounds in window coordinates, so synthetic
+    /// mouse events can be aimed at sketch points, and whether a dimension field is open.
+    pub fn probe(&self) -> (View2, Bounds<Pixels>, bool) {
+        (self.view, self.area.get(), self.edit.is_some())
+    }
 
     // ---- state helpers --------------------------------------------------------------------------
 
@@ -227,7 +237,13 @@ impl SketchEditor {
 
     /// The constraint glyph or dimension under canvas pixel `s`.
     fn overlay_hit(&self, s: V2) -> Option<usize> {
-        overlay::hit_item(&overlay::layout(&self.doc, &self.view), s)
+        let items = overlay::layout(&self.doc, &self.view);
+        let hit = overlay::hit_item(&items, s)?;
+        // A dimension's leader starts at the point it measures (a circle's radius line starts at
+        // its centre): a click on a point wins over such a line, but never over a label or glyph.
+        let on_label = items.iter().any(|it| it.ci == hit && it.rect.grow(2.0).contains(s));
+        let on_point = matches!(model::hit(&self.doc, self.view.to_world(s), self.tol()), Some(Sel::Point(_)));
+        if !on_label && on_point { None } else { Some(hit) }
     }
 
     fn apply_ctool(&mut self, t: CTool, cx: &mut Context<Self>) {
@@ -761,9 +777,14 @@ impl SketchEditor {
                         .text_size(px(13.))
                         .font_family(Theme::mono_font())
                         .text_color(Theme::text())
-                        .child(before)
-                        .child(div().w(px(1.)).h(px(15.)).bg(Theme::accent()))
-                        .child(after),
+                        .when(ed.field.all, |d| {
+                            d.child(div().bg(Theme::accent_soft()).rounded(px(2.)).child(ed.field.text.clone()))
+                        })
+                        .when(!ed.field.all, |d| {
+                            d.child(before.clone())
+                                .child(div().w(px(1.)).h(px(15.)).bg(Theme::accent()))
+                                .child(after.clone())
+                        }),
                 )
                 .child(div().px(px(6.)).pb(px(4.)).text_size(px(11.)).text_color(colour).child(msg))
                 .when(!comps.is_empty(), |d| d.child(div().border_t_1().border_color(Theme::border()).child(list)))

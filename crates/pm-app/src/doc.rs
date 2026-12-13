@@ -64,6 +64,8 @@ pub enum Request {
     },
     RenameParam(String, String),
     RemoveParam(String),
+    /// The sheet drawings use when they have no `sheet` line.
+    SetSheet(pm_core::SheetSize),
     /// Append source text (a new `let` or `part`).
     Append(String),
     /// Rewrite `part "name" = e` as `part "name" = (e) <op> <tool>` (join `+` or cut `-`).
@@ -198,6 +200,7 @@ fn worker(
                     }
                     Request::Open(p) => {
                         let mut e = Engine::open(&p)?;
+                        e.set_default_sheet(lock(&engine).default_sheet());
                         let f = on_change.clone();
                         e.set_on_change(move |r| f(r));
                         *lock(&engine) = e;
@@ -208,6 +211,7 @@ fn worker(
                     }
                     Request::New => {
                         let mut e = Engine::new();
+                        e.set_default_sheet(lock(&engine).default_sheet());
                         let f = on_change.clone();
                         e.set_on_change(move |r| f(r));
                         e.set_source(NEW_MODEL);
@@ -216,6 +220,7 @@ fn worker(
                     }
                     Request::NewFrom(src) => {
                         let mut e = Engine::new();
+                        e.set_default_sheet(lock(&engine).default_sheet());
                         let f = on_change.clone();
                         e.set_on_change(move |r| f(r));
                         e.set_source(src);
@@ -244,6 +249,10 @@ fn worker(
                         )))
                     }
                     Request::Refresh => Ok(None),
+                    Request::SetSheet(z) => {
+                        lock(&engine).set_default_sheet(z);
+                        Ok(None)
+                    }
                     Request::UpdateSketch(d) => {
                         let r = lock(&engine).update_sketch(&d);
                         Ok(Some(done("sketch", r)))
