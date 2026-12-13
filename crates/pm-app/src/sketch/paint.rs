@@ -3,9 +3,10 @@
 use super::model::{self, SnapKind, SolveState, V2, View2};
 use super::overlay;
 use super::tools::{Pending, Tool};
+use crate::theme::{Theme, with_alpha};
 use gpui::{
     App, Bounds, Hsla, PathBuilder, Pixels, Point, Rgba, SharedString, TextAlign, TextRun, Window, fill, outline,
-    point, px, rgb, rgba, size,
+    point, px, size,
 };
 use pm_core::{SkEntityKind as E, SketchDoc, SketchPlane};
 
@@ -22,25 +23,33 @@ pub struct Scene {
 }
 
 fn c_under() -> Rgba {
-    rgb(0x58a6ff)
+    Theme::sk_under()
 }
 fn c_full() -> Rgba {
-    rgb(0xe8eaee)
+    Theme::sk_full()
 }
 fn c_failed() -> Rgba {
-    rgb(0xe5534b)
+    Theme::sk_conflict()
 }
 fn c_construction() -> Rgba {
-    rgb(0xe39a3b)
+    Theme::sk_construction()
 }
 fn c_selected() -> Rgba {
-    rgb(0xffd24a)
+    Theme::sk_selected()
 }
 fn c_hover() -> Rgba {
-    rgb(0xfff0b0)
+    Theme::sk_hover()
 }
 fn c_preview() -> Rgba {
-    rgba(0x9fc6ffcc)
+    Theme::sk_preview()
+}
+/// Hue of a plane axis letter (X, Y or Z), same as the viewport gizmo.
+fn axis_hue(name: &str) -> Rgba {
+    Theme::axis(match name {
+        "X" => 0,
+        "Y" => 1,
+        _ => 2,
+    })
 }
 
 pub fn axis_names(p: SketchPlane) -> (&'static str, &'static str) {
@@ -125,24 +134,24 @@ pub fn paint(b: Bounds<Pixels>, sc: &Scene, window: &mut Window, cx: &mut App) {
     let (j0, j1) = ((lo[1] / step).floor() as i64, (hi[1] / step).ceil() as i64);
     if (i1 - i0) < 2000 && (j1 - j0) < 2000 {
         for i in i0..=i1 {
-            let c = if i % 5 == 0 { rgba(0xffffff14) } else { rgba(0xffffff08) };
+            let c = if i % 5 == 0 { Theme::sk_grid_major() } else { Theme::sk_grid() };
             vline(window, i as f64 * step, c, 1.0);
         }
         for j in j0..=j1 {
-            let c = if j % 5 == 0 { rgba(0xffffff14) } else { rgba(0xffffff08) };
+            let c = if j % 5 == 0 { Theme::sk_grid_major() } else { Theme::sk_grid() };
             hline(window, j as f64 * step, c, 1.0);
         }
     }
     // Plane axes, labelled, and the origin.
     let (ua, va) = axis_names(sc.doc.plane);
-    hline(window, 0.0, rgba(0xe5534b88), 1.0);
-    vline(window, 0.0, rgba(0x3fb95088), 1.0);
+    hline(window, 0.0, with_alpha(axis_hue(ua), 0.55), 1.0);
+    vline(window, 0.0, with_alpha(axis_hue(va), 0.55), 1.0);
     let o = p.wp([0.0, 0.0]);
     let label_y = o.y.clamp(b.top() + px(4.), b.bottom() - px(18.));
-    text(window, cx, ua, point(b.right() - px(16.), label_y - px(16.)), rgb(0xe5534b), 12.);
+    text(window, cx, ua, point(b.right() - px(16.), label_y - px(16.)), axis_hue(ua), 12.);
     let label_x = o.x.clamp(b.left() + px(4.), b.right() - px(16.));
-    text(window, cx, va, point(label_x + px(5.), b.top() + px(4.)), rgb(0x3fb950), 12.);
-    window.paint_quad(outline(Bounds::new(point(o.x - px(4.), o.y - px(4.)), size(px(8.), px(8.))), rgb(0xd7dae0), Default::default()));
+    text(window, cx, va, point(label_x + px(5.), b.top() + px(4.)), axis_hue(va), 12.);
+    window.paint_quad(outline(Bounds::new(point(o.x - px(4.), o.y - px(4.)), size(px(8.), px(8.))), Theme::text(), Default::default()));
 
     // Geometry.
     let doc = &sc.doc;
@@ -203,7 +212,7 @@ pub fn paint(b: Bounds<Pixels>, sc: &Scene, window: &mut Window, cx: &mut App) {
     }
 
     // Constraint glyphs and dimensions, over the geometry.
-    let c_dim = rgb(0x7fc8b4);
+    let c_dim = Theme::sk_dim();
     for it in overlay::layout(doc, &view) {
         let me = model::Sel::Constraint(it.ci);
         let color = if is_sel(&me) {
@@ -230,10 +239,10 @@ pub fn paint(b: Bounds<Pixels>, sc: &Scene, window: &mut Window, cx: &mut App) {
         let r = it.rect;
         let bounds = Bounds::from_corners(pt([r.x0, r.y0]), pt([r.x1, r.y1]));
         if it.dim {
-            window.paint_quad(fill(bounds, rgba(0x1b1d22ee)));
+            window.paint_quad(fill(bounds, with_alpha(Theme::panel(), 0.93)));
             text(window, cx, &it.text, point(bounds.origin.x + px(5.), bounds.origin.y + px(1.5)), color, 11.5);
         } else {
-            window.paint_quad(fill(bounds, rgba(0x23272eee)));
+            window.paint_quad(fill(bounds, with_alpha(Theme::panel(), 0.93)));
             window.paint_quad(outline(bounds, color, Default::default()));
             let tw = overlay::text_w(&it.text) - 10.0;
             text(
@@ -277,15 +286,15 @@ pub fn paint(b: Bounds<Pixels>, sc: &Scene, window: &mut Window, cx: &mut App) {
         // Snap glyph next to the cursor.
         let glyph = match &sn.kind {
             SnapKind::None => None,
-            SnapKind::Point(_) => Some("◆ point"),
-            SnapKind::Origin => Some("⊕ origin"),
-            SnapKind::Horizontal => Some("— H"),
-            SnapKind::Vertical => Some("| V"),
+            SnapKind::Point(_) => Some("point"),
+            SnapKind::Origin => Some("origin"),
+            SnapKind::Horizontal => Some("horizontal"),
+            SnapKind::Vertical => Some("vertical"),
         };
         p.dot(window, cur, 2.0, c_preview());
         if let Some(g) = glyph {
             let s = p.wp(cur);
-            text(window, cx, g, point(s.x + px(10.), s.y + px(8.)), rgb(0xffd24a), 11.);
+            text(window, cx, g, point(s.x + px(10.), s.y + px(8.)), Theme::text(), 11.);
         }
     }
 
@@ -296,7 +305,7 @@ pub fn paint(b: Bounds<Pixels>, sc: &Scene, window: &mut Window, cx: &mut App) {
             point(sa.x.min(sc2.x), sa.y.min(sc2.y)),
             point(sa.x.max(sc2.x), sa.y.max(sc2.y)),
         );
-        window.paint_quad(fill(bb, rgba(0x4c8dff22)));
-        window.paint_quad(outline(bb, rgb(0x4c8dff), Default::default()));
+        window.paint_quad(fill(bb, with_alpha(Theme::sk_selected(), 0.13)));
+        window.paint_quad(outline(bb, Theme::sk_selected(), Default::default()));
     }
 }

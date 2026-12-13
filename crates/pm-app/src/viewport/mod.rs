@@ -10,7 +10,7 @@ use gpui::{
     App, Bounds, Context, Corners, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, PinchEvent, Pixels,
     Point, RenderImage, ScrollDelta, ScrollEvent, SharedString, Task, Window, canvas, div,
-    point, prelude::*, px, rgba,
+    point, prelude::*, px,
 };
 use pm_core::glam::{Mat4, Vec3};
 use pm_core::{Aabb, PartMesh};
@@ -44,7 +44,6 @@ pub struct DisplayOptions {
     pub shadows: bool,
     pub ao: bool,
     pub ortho: bool,
-    pub backdrop: Backdrop,
 }
 
 impl Default for DisplayOptions {
@@ -55,7 +54,6 @@ impl Default for DisplayOptions {
             shadows: true,
             ao: true,
             ortho: false,
-            backdrop: Backdrop::Dark,
         }
     }
 }
@@ -539,6 +537,10 @@ impl Viewport {
         let goal = nav::frame(&self.goal_camera(), b);
         self.go(goal, cx);
     }
+    /// The theme changed: the 3D backdrop follows it, so the next frame renders on the new one.
+    pub fn theme_changed(&mut self, cx: &mut Context<Self>) {
+        cx.notify();
+    }
     pub fn display(&self) -> DisplayOptions {
         self.display
     }
@@ -780,7 +782,7 @@ impl Viewport {
             grid: self.display.grid,
             shadows: self.display.shadows,
             ao: self.display.ao,
-            backdrop: self.display.backdrop,
+            backdrop: if Theme::is_dark() { Backdrop::Dark } else { Backdrop::Light },
             selected: self.selected,
             hovered: self.hovered,
             section: self.section_plane(),
@@ -987,24 +989,7 @@ impl Viewport {
         label: impl Into<SharedString>,
         on: bool,
     ) -> gpui::Stateful<gpui::Div> {
-        div()
-            .id(id.into())
-            .flex()
-            .items_center()
-            .justify_center()
-            .h(px(20.))
-            .px(px(7.))
-            .rounded(px(3.))
-            .text_size(px(11.))
-            .cursor_pointer()
-            .text_color(if on {
-                Theme::text()
-            } else {
-                Theme::text_faint()
-            })
-            .when(on, |d| d.bg(Theme::accent_soft()))
-            .hover(|s| s.bg(Theme::hover()).text_color(Theme::text()))
-            .child(label.into())
+        crate::widgets::toggle_pill(id.into(), label, on)
     }
 
     fn overlay_bar() -> gpui::Div {
@@ -1013,10 +998,11 @@ impl Viewport {
             .items_center()
             .gap(px(1.))
             .p(px(2.))
-            .rounded(px(5.))
+            .rounded(px(crate::widgets::RADIUS_LG))
             .border_1()
             .border_color(Theme::border())
-            .bg(rgba(0x22262ce6))
+            .bg(Theme::overlay())
+            .shadow(Theme::box_shadow())
             // Keep the viewport from starting a drag under the overlay.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
@@ -1043,7 +1029,7 @@ impl Viewport {
                     pb.move_to(mid);
                     pb.line_to(point(mid.x + px(x * GIZMO_R), mid.y - px(y * GIZMO_R)));
                     if let Ok(path) = pb.build() {
-                        window.paint_path(path, rgba(0xc8ccd466));
+                        window.paint_path(path, crate::theme::with_alpha(Theme::text_muted(), 0.4));
                     }
                 }
             },
@@ -1058,7 +1044,7 @@ impl Viewport {
             .w(px(GIZMO))
             .h(px(GIZMO))
             .rounded_full()
-            .bg(rgba(0x22262c55))
+            .bg(crate::theme::with_alpha(Theme::bar(), 0.35))
             .cursor_pointer()
             .on_mouse_down(
                 MouseButton::Left,
@@ -1073,10 +1059,11 @@ impl Viewport {
             .child(lines);
         for b in balls {
             let (hue, label) = match b.axis {
-                0 => (0xe5484du32, "X"),
-                1 => (0x7dc83a, "Y"),
-                _ => (0x3b82f6, "Z"),
+                0 => (Theme::axis(0), "X"),
+                1 => (Theme::axis(1), "Y"),
+                _ => (Theme::axis(2), "Z"),
             };
+            let tint = |a: f32| crate::theme::with_alpha(hue, a);
             let r = if b.positive { 9.0 } else { 6.5 };
             let behind = b.depth < -0.2;
             let mut d = div()
@@ -1092,11 +1079,11 @@ impl Viewport {
                 .justify_center()
                 .border_1()
                 .text_size(px(10.))
-                .hover(|s| s.border_color(rgba(0xffffffff)));
+                .hover(|s| s.border_color(Theme::text()));
             if b.positive {
-                d = d.bg(rgba((hue << 8) | if behind { 0xaa } else { 0xff })).border_color(rgba((hue << 8) | 0xff)).text_color(rgba(0x14161aff)).child(label);
+                d = d.bg(tint(if behind { 0.67 } else { 1.0 })).border_color(hue).text_color(Theme::on_axis()).child(label);
             } else {
-                d = d.bg(rgba((hue << 8) | if behind { 0x30 } else { 0x66 })).border_color(rgba((hue << 8) | 0xaa));
+                d = d.bg(tint(if behind { 0.19 } else { 0.4 })).border_color(tint(0.67));
             }
             g = g.child(d);
         }
@@ -1162,38 +1149,7 @@ impl Render for Viewport {
                 )
                 .child(Self::pill("vp-ortho", "Ortho", d.ortho).on_click(
                     cx.listener(|v, _, _, cx| v.toggle_display(|d| d.ortho = !d.ortho, cx)),
-                ))
-                .child(
-                    div()
-                        .w(px(1.))
-                        .h(px(14.))
-                        .mx(px(3.))
-                        .bg(Theme::border_strong()),
-                )
-                .child(
-                    Self::pill(
-                        "vp-backdrop",
-                        match d.backdrop {
-                            Backdrop::Dark => "Dark",
-                            Backdrop::Light => "Light",
-                            Backdrop::Transparent => "Clear",
-                        },
-                        false,
-                    )
-                    .w(px(44.))
-                    .on_click(cx.listener(|v, _, _, cx| {
-                        v.toggle_display(
-                            |d| {
-                                d.backdrop = match d.backdrop {
-                                    Backdrop::Dark => Backdrop::Light,
-                                    Backdrop::Light => Backdrop::Transparent,
-                                    Backdrop::Transparent => Backdrop::Dark,
-                                }
-                            },
-                            cx,
-                        )
-                    })),
-                );
+                ));
 
         let presets = [
             ("Front", ViewPreset::Front),

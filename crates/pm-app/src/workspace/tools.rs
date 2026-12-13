@@ -213,7 +213,11 @@ fn choice(id: impl Into<SharedString>, text: &str, hint: &str, on: bool) -> gpui
         .text_color(Theme::text())
         .when(on, |d| d.bg(Theme::accent_soft()))
         .hover(|s| s.bg(Theme::hover()))
-        .child(div().w(px(10.)).text_color(Theme::accent()).child(if on { "●" } else { "○" }))
+        .child(div().flex_none().w(px(12.)).child(if on {
+            icon("check").size(px(12.)).text_color(Theme::accent()).into_any_element()
+        } else {
+            div().into_any_element()
+        }))
         .child(text.to_string())
         .child(
             div()
@@ -500,15 +504,21 @@ impl Workspace {
             };
             let (key, leaves, part, asm) = (r.key.clone(), r.leaves.clone(), r.part, r.asm);
             let (k2, l2) = (r.key.clone(), r.leaves.clone());
+            let eye_group = SharedString::from(format!("eye-{ri}-g"));
             let eye = div()
                 .id(SharedString::from(format!("eye-{ri}")))
+                .group(eye_group.clone())
                 .flex_none()
                 .w(px(18.))
-                .text_size(px(12.))
-                .text_color(if hidden { Theme::text_faint() } else { Theme::text_muted() })
                 .cursor_pointer()
-                .hover(|s| s.text_color(Theme::text()))
-                .child(if hidden { "○" } else { "●" })
+                .tooltip(widgets::tip(if hidden { "Show part" } else { "Hide part" }))
+                .child(
+                    icon(if hidden { "eye-off" } else { "eye" })
+                        .size(px(14.))
+                        .text_color(if hidden { Theme::text_faint() } else { Theme::text_muted() })
+                        .group_hover(eye_group, |s| s.text_color(Theme::text())),
+                )
+                .probe(format!("eye-{ri}"))
                 .on_click(cx.listener(move |w, _, _, cx| {
                     w.toggle_hidden(&l2, cx);
                     cx.stop_propagation();
@@ -541,6 +551,7 @@ impl Workspace {
                             w.select_part(next, cx);
                         }
                     }))
+                    .probe(format!("part-{ri}"))
                     .child(eye)
                     .child(
                         div()
@@ -548,12 +559,12 @@ impl Workspace {
                             .w(px(10.))
                             .text_size(px(10.))
                             .text_color(Theme::text_muted())
-                            .child(if !r.asm {
-                                ""
-                            } else if r.open {
-                                "▾"
-                            } else {
-                                "▸"
+                            .when(r.asm, |d| {
+                                d.child(
+                                    icon(if r.open { "chevron-down" } else { "chevron-right" })
+                                        .size(px(12.))
+                                        .text_color(Theme::text_muted()),
+                                )
                             }),
                     )
                     .when_some(color, |d, c| {
@@ -647,8 +658,8 @@ impl Workspace {
                     )
                     .child(div().text_size(px(10.)).text_color(status.1).child(status.0))
                     .child(
-                        icon_button(SharedString::from(format!("sketch-edit-{i}")), "✎", false)
-                            .size(px(20.))
+                        icon_button(SharedString::from(format!("sketch-edit-{i}")), "pencil", "Edit sketch")
+                            .size(20.)
                             .on_click(cx.listener(move |w, _, _, cx| {
                                 w.enter_sketch(&n3, cx);
                                 cx.stop_propagation();
@@ -671,7 +682,7 @@ impl Workspace {
             .text_color(Theme::text_muted())
             .child("PARAMETERS")
             .child(
-                icon_button("param-add", "+", false).on_click(cx.listener(|w, _, win, cx| {
+                icon_button("param-add", "plus", "Add parameter").on_click(cx.listener(|w, _, win, cx| {
                     w.open_dialog(DialogKind::AddParam, win, cx);
                 })),
             )
@@ -713,14 +724,13 @@ impl Workspace {
                         .child(name.to_string()),
                 )
                 .child(
-                    icon_button(SharedString::from(format!("param-rename-{name}")), "✎", false)
-                        .size(px(18.))
-                        .text_size(px(11.))
+                    icon_button(SharedString::from(format!("param-rename-{name}")), "pencil", "Rename parameter")
+                        .size(18.)
                         .on_click(cx.listener(move |w, _, win, cx| w.start_rename(&n1, win, cx))),
                 )
                 .child(
-                    icon_button(SharedString::from(format!("param-delete-{name}")), "×", false)
-                        .size(px(18.))
+                    icon_button(SharedString::from(format!("param-delete-{name}")), "trash-2", "Delete parameter")
+                        .size(18.)
                         .on_click(cx.listener(move |w, _, _, cx| {
                             w.flush_edit(cx);
                             w.tools.op_errors.remove(&n2);
@@ -801,50 +811,34 @@ impl Workspace {
         ];
         div()
             .relative()
-            .child(button("tb-create", "Create ▾").on_click(cx.listener(|w, _, _, cx| {
+            .child(menu_button("tb-create", "Create", open).on_click(cx.listener(|w, _, _, cx| {
                 w.tools.create_open = !w.tools.create_open;
                 cx.notify();
             })))
             .when(open, |d| {
-                d.child(
-                    gpui::deferred(
-                        gpui::anchored().snap_to_window_with_margin(px(8.)).child(
-                            div()
-                                .id("create-menu")
-                                .mt(px(3.))
-                                .min_w(px(200.))
-                                .py(px(4.))
-                                .rounded(px(4.))
-                                .bg(Theme::raised())
-                                .border_1()
-                                .border_color(Theme::border_strong())
-                                .shadow_lg()
-                                .on_mouse_down_out(cx.listener(|w, _, _, cx| {
+                d.child(popup(
+                    menu("create-menu")
+                        .mt(px(3.))
+                        .min_w(px(220.))
+                        .on_mouse_down_out(cx.listener(|w, _, _, cx| {
+                            w.tools.create_open = false;
+                            cx.notify();
+                        }))
+                        .children(items.into_iter().map(|(label, kind, hint)| {
+                            menu_item(SharedString::from(format!("create-{label}")), false)
+                                .on_click(cx.listener(move |w, _, win, cx| {
                                     w.tools.create_open = false;
-                                    cx.notify();
+                                    w.open_dialog(kind, win, cx);
                                 }))
-                                .children(items.into_iter().map(|(label, kind, hint)| {
+                                .child(label)
+                                .child(
                                     div()
-                                        .id(SharedString::from(format!("create-{label}")))
-                                        .flex()
-                                        .justify_between()
-                                        .gap(px(16.))
-                                        .px(px(10.))
-                                        .py(px(4.))
-                                        .text_size(px(12.))
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(Theme::hover()))
-                                        .on_click(cx.listener(move |w, _, win, cx| {
-                                            w.tools.create_open = false;
-                                            w.open_dialog(kind, win, cx);
-                                        }))
-                                        .child(div().text_color(Theme::text()).child(label))
-                                        .child(div().text_color(Theme::text_faint()).child(hint))
-                                })),
-                        ),
-                    )
-                    .priority(2),
-                )
+                                        .text_size(px(11.))
+                                        .text_color(Theme::text_muted())
+                                        .child(hint),
+                                )
+                        })),
+                ))
             })
             .into_any_element()
     }
@@ -1185,53 +1179,15 @@ impl Workspace {
             DialogKind::Revolve => "Revolve",
             DialogKind::AddParam => "Add",
         };
-        let card = div()
-            .id("dialog-card")
-            .w(px(380.))
-            .max_h(px(620.))
+        let footer = div()
             .flex()
-            .flex_col()
-            .gap(px(12.))
-            .p(px(16.))
-            .rounded(px(8.))
-            .bg(Theme::panel())
-            .border_1()
-            .border_color(Theme::border_strong())
-            .shadow_lg()
+            .gap(px(8.))
+            .child(button("dialog-cancel", "Cancel").on_click(cx.listener(|w, _, _, cx| w.close_dialog(cx))))
             .child(
-                div()
-                    .text_size(px(13.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(Theme::text())
-                    .child(title),
-            )
-            .child(body)
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(px(8.))
-                    .child(button("dialog-cancel", "Cancel").on_click(cx.listener(|w, _, _, cx| w.close_dialog(cx))))
-                    .child(
-                        primary_button("dialog-ok", ok_label)
-                            .on_click(cx.listener(|w, _, _, cx| w.submit_dialog(cx))),
-                    ),
+                primary_button("dialog-ok", ok_label)
+                    .on_click(cx.listener(|w, _, _, cx| w.submit_dialog(cx))),
             );
-        Some(
-            div()
-                .id("dialog-backdrop")
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(gpui::rgba(0x00000088))
-                .occlude()
-                .child(card)
-                .into_any_element(),
-        )
+        Some(crate::widgets::dialog("dialog-card", 380., title, body, footer))
     }
 
     // ---- centre area in sketch mode --------------------------------------------------------

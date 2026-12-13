@@ -1140,7 +1140,7 @@ impl Element for EditorElement {
             {
                 quads.push(fill(
                     Bounds::new(point(bounds.left(), y), size(bounds.size.width, lh)),
-                    gpui::rgba(0xffffff08),
+                    Theme::wash(0.04),
                 ));
             }
             let runs = e.runs_for_line(li, &font);

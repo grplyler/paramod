@@ -4,12 +4,12 @@ use crate::chat::ChatPanel;
 use crate::doc::{self, DocMsg, DocWorker, LogLevel, Request, Snapshot};
 use crate::editor::{EditorEvent, EditorOpts, TextEditor};
 use crate::settings;
-use crate::theme::Theme;
+use crate::theme::{Theme, ThemeMode};
 use crate::sketch::SketchEditor;
 use crate::viewport::{Viewport, ViewportEvent};
 use crate::widgets::{
-    self, button, empty_note, icon_button, primary_button, section_header, select, slider, splitter,
-    tabs, toggle,
+    self, ProbeExt, Seg, button, empty_note, ghost_button, icon, icon_button, menu, menu_button, menu_item,
+    popup, primary_button, section_header, segmented, select, slider, splitter, tabs, toggle,
 };
 use futures::StreamExt;
 use gpui::{
@@ -46,6 +46,8 @@ actions!(
         ToggleChat,
         ToggleDrawer,
         FocusCode,
+        FocusNext,
+        FocusPrev,
         Quit
     ]
 );
@@ -65,6 +67,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-o", OpenFile, None),
         KeyBinding::new("ctrl-s", SaveFile, None),
         KeyBinding::new("ctrl-shift-s", SaveAs, None),
+        // Keyboard focus walks the controls (each shows its focus ring); the code editor and the
+        // sketch canvas keep their own Tab.
+        KeyBinding::new("tab", FocusNext, Some("Workspace && !SketchEditor")),
+        KeyBinding::new("shift-tab", FocusPrev, Some("Workspace && !SketchEditor")),
     ]);
 }
 
@@ -217,6 +223,13 @@ impl Workspace {
         let chat = cx.new(|cx| ChatPanel::new(engine.clone(), window, cx));
         let (sketch_ed, sketch_sub) = Self::new_sketch_editor(window, cx);
         let mut subs = vec![sketch_sub];
+        Theme::set_os_appearance(window.appearance());
+        subs.push(cx.observe_window_appearance(window, |w: &mut Self, window, cx| {
+            // Only matters in `System` mode, but the 3D view re-renders either way.
+            Theme::set_os_appearance(window.appearance());
+            w.viewport.update(cx, |v, cx| v.theme_changed(cx));
+            cx.notify();
+        }));
         subs.push(
             cx.subscribe(&editor, |w: &mut Self, _, ev: &EditorEvent, cx| {
                 if let EditorEvent::Changed = ev {
@@ -724,6 +737,16 @@ impl Workspace {
         let dirty = self.is_dirty();
         let export_open = self.export_open;
         let examples_open = self.examples_open;
+        let theme_items = [
+            Seg::icon("system", "monitor", "Match the system appearance"),
+            Seg::icon("light", "sun", "Light theme"),
+            Seg::icon("dark", "moon", "Dark theme"),
+        ];
+        let theme_now = ThemeMode::ALL
+            .iter()
+            .position(|m| *m == Theme::mode())
+            .unwrap_or(0);
+        let view = cx.entity();
         div()
             .flex()
             .flex_none()
@@ -738,147 +761,100 @@ impl Workspace {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(6.))
+                    .gap(px(4.))
                     .child(
                         div()
                             .text_size(px(13.))
                             .text_color(Theme::text())
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .font_weight(gpui::FontWeight::MEDIUM)
                             .mr(px(8.))
                             .child("paramod"),
                     )
                     .child(
-                        button("tb-new", "New")
+                        ghost_button("tb-new", "New")
                             .on_click(cx.listener(|w, _, win, cx| w.new_file(&NewFile, win, cx))),
                     )
                     .child(
-                        button("tb-open", "Open")
+                        ghost_button("tb-open", "Open")
                             .on_click(cx.listener(|w, _, win, cx| w.open_file(&OpenFile, win, cx))),
                     )
                     .child(
-                        button("tb-save", "Save")
+                        ghost_button("tb-save", "Save")
                             .on_click(cx.listener(|w, _, win, cx| w.save_file(&SaveFile, win, cx))),
                     )
                     .child(
                         div()
                             .relative()
-                            .child(button("tb-export", "Export ▾").on_click(cx.listener(
-                                |w, _, _, cx| {
+                            .child(menu_button("tb-export", "Export", export_open).on_click(
+                                cx.listener(|w, _, _, cx| {
                                     w.export_open = !w.export_open;
                                     cx.notify();
-                                },
-                            )))
+                                }),
+                            ))
                             .when(export_open, |d| {
-                                d.child(
-                                    gpui::deferred(
-                                        gpui::anchored().snap_to_window_with_margin(px(8.)).child(
-                                            div()
-                                                .id("export-menu")
-                                                .mt(px(3.))
-                                                .min_w(px(160.))
-                                                .py(px(4.))
-                                                .rounded(px(4.))
-                                                .bg(Theme::raised())
-                                                .border_1()
-                                                .border_color(Theme::border_strong())
-                                                .shadow_lg()
-                                                .on_mouse_down_out(cx.listener(|w, _, _, cx| {
-                                                    w.export_open = false;
-                                                    cx.notify();
-                                                }))
-                                                .children(EXPORTS.iter().map(|(fmt, label)| {
-                                                    let fmt = *fmt;
-                                                    let desc = match fmt {
-                                                        ExportFormat::Step => "Exact solids (CAD)",
-                                                        ExportFormat::Stl => "Mesh for printing",
-                                                        ExportFormat::Pdf => "Drawing sheets",
-                                                        ExportFormat::Svg => "Drawing sheets",
-                                                        ExportFormat::Png => "Shaded image",
-                                                    };
-                                                    div()
-                                                        .id(SharedString::from(format!(
-                                                            "export-{label}"
-                                                        )))
-                                                        .flex()
-                                                        .justify_between()
-                                                        .gap(px(16.))
-                                                        .px(px(10.))
-                                                        .py(px(4.))
-                                                        .text_size(px(12.))
-                                                        .cursor_pointer()
-                                                        .hover(|s| s.bg(Theme::hover()))
-                                                        .on_click(cx.listener(
-                                                            move |w, _, _, cx| w.export(fmt, cx),
-                                                        ))
-                                                        .child(
-                                                            div()
-                                                                .text_color(Theme::text())
-                                                                .child(*label),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .text_color(Theme::text_faint())
-                                                                .child(desc),
-                                                        )
-                                                })),
-                                        ),
-                                    )
-                                    .priority(2),
-                                )
+                                d.child(popup(
+                                    menu("export-menu")
+                                        .mt(px(3.))
+                                        .on_mouse_down_out(cx.listener(|w, _, _, cx| {
+                                            w.export_open = false;
+                                            cx.notify();
+                                        }))
+                                        .children(EXPORTS.iter().map(|(fmt, label)| {
+                                            let fmt = *fmt;
+                                            let desc = match fmt {
+                                                ExportFormat::Step => "Exact solids (CAD)",
+                                                ExportFormat::Stl => "Mesh for printing",
+                                                ExportFormat::Pdf => "Drawing sheets",
+                                                ExportFormat::Svg => "Drawing sheets",
+                                                ExportFormat::Png => "Shaded image",
+                                            };
+                                            menu_item(
+                                                SharedString::from(format!("export-{label}")),
+                                                false,
+                                            )
+                                            .on_click(
+                                                cx.listener(move |w, _, _, cx| w.export(fmt, cx)),
+                                            )
+                                            .child(*label)
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.))
+                                                    .text_color(Theme::text_muted())
+                                                    .child(desc),
+                                            )
+                                        })),
+                                ))
                             }),
                     )
                     .child(
                         div()
                             .relative()
-                            .child(button("tb-examples", "Examples ▾").on_click(cx.listener(
-                                |w, _, _, cx| {
+                            .child(menu_button("tb-examples", "Examples", examples_open).on_click(
+                                cx.listener(|w, _, _, cx| {
                                     w.examples_open = !w.examples_open;
                                     cx.notify();
-                                },
-                            )))
+                                }),
+                            ))
                             .when(examples_open, |d| {
-                                d.child(
-                                    gpui::deferred(
-                                        gpui::anchored().snap_to_window_with_margin(px(8.)).child(
-                                            div()
-                                                .id("examples-menu")
-                                                .mt(px(3.))
-                                                .min_w(px(160.))
-                                                .py(px(4.))
-                                                .rounded(px(4.))
-                                                .bg(Theme::raised())
-                                                .border_1()
-                                                .border_color(Theme::border_strong())
-                                                .shadow_lg()
-                                                .on_mouse_down_out(cx.listener(|w, _, _, cx| {
-                                                    w.examples_open = false;
-                                                    cx.notify();
-                                                }))
-                                                .children(pm_engine::examples().iter().map(
-                                                    |(name, src)| {
-                                                        let src = src.to_string();
-                                                        div()
-                                                            .id(SharedString::from(format!(
-                                                                "example-{name}"
-                                                            )))
-                                                            .px(px(10.))
-                                                            .py(px(4.))
-                                                            .text_size(px(12.))
-                                                            .text_color(Theme::text())
-                                                            .cursor_pointer()
-                                                            .hover(|s| s.bg(Theme::hover()))
-                                                            .on_click(cx.listener(
-                                                                move |w, _, _, cx| {
-                                                                    w.open_example(src.clone(), cx)
-                                                                },
-                                                            ))
-                                                            .child(*name)
-                                                    },
-                                                )),
-                                        ),
-                                    )
-                                    .priority(2),
-                                )
+                                d.child(popup(
+                                    menu("examples-menu")
+                                        .mt(px(3.))
+                                        .on_mouse_down_out(cx.listener(|w, _, _, cx| {
+                                            w.examples_open = false;
+                                            cx.notify();
+                                        }))
+                                        .children(pm_engine::examples().iter().map(|(name, src)| {
+                                            let src = src.to_string();
+                                            menu_item(
+                                                SharedString::from(format!("example-{name}")),
+                                                false,
+                                            )
+                                            .on_click(cx.listener(move |w, _, _, cx| {
+                                                w.open_example(src.clone(), cx)
+                                            }))
+                                            .child(*name)
+                                        })),
+                                ))
                             }),
                     )
                     .child(self.render_create_menu(cx)),
@@ -891,10 +867,10 @@ impl Workspace {
                     .text_size(px(12.))
                     .child(div().text_color(Theme::text()).child(self.file_name()))
                     .when(dirty, |d| {
-                        d.child(div().size(px(7.)).rounded(px(4.)).bg(Theme::text_muted()))
+                        d.child(div().size(px(7.)).rounded_full().bg(Theme::text_muted()))
                     })
                     .when(self.busy, |d| {
-                        d.child(div().text_color(Theme::text_faint()).child("building…"))
+                        d.child(div().text_color(Theme::text_muted()).child("building…"))
                     }),
             )
             .child(
@@ -910,18 +886,18 @@ impl Workspace {
                             ("Right", ViewPreset::Right),
                         ]
                         .map(|(l, p)| {
-                            icon_button(SharedString::from(format!("view-{l}")), l, false)
-                                .w(px(42.))
-                                .text_size(px(11.))
+                            ghost_button(SharedString::from(format!("view-{l}")), l)
+                                .px(px(6.))
+                                .text_color(Theme::text_muted())
                                 .on_click(cx.listener(move |w, _, _, cx| {
                                     w.viewport.update(cx, |v, cx| v.set_preset(p, cx));
                                 }))
                         }),
                     )
                     .child(
-                        icon_button("view-fit", "Fit", false)
-                            .w(px(36.))
-                            .text_size(px(11.))
+                        ghost_button("view-fit", "Fit")
+                            .px(px(6.))
+                            .text_color(Theme::text_muted())
                             .on_click(cx.listener(|w, _, _, cx| {
                                 w.viewport.update(cx, |v, cx| v.fit(cx));
                             })),
@@ -929,20 +905,55 @@ impl Workspace {
                     .child(
                         div()
                             .w(px(1.))
-                            .h(px(18.))
-                            .mx(px(6.))
+                            .h(px(16.))
+                            .mx(px(8.))
                             .bg(Theme::border_strong()),
                     )
-                    .child(icon_button("tg-left", "◧", self.left_open).on_click(
-                        cx.listener(|w, _, win, cx| w.toggle_side(&ToggleSidePanel, win, cx)),
-                    ))
-                    .child(icon_button("tg-drawer", "⬓", self.drawer_open).on_click(
-                        cx.listener(|w, _, win, cx| w.toggle_drawer(&ToggleDrawer, win, cx)),
-                    ))
-                    .child(icon_button("tg-right", "◨", self.right_open).on_click(
-                        cx.listener(|w, _, win, cx| w.toggle_chat(&ToggleChat, win, cx)),
-                    )),
+                    .child(segmented("theme", &theme_items, theme_now, move |i, _, cx| {
+                        let mode = ThemeMode::ALL[i];
+                        view.update(cx, |w, cx| w.set_theme_mode(mode, cx));
+                    }))
+                    .child(
+                        div()
+                            .w(px(1.))
+                            .h(px(16.))
+                            .mx(px(8.))
+                            .bg(Theme::border_strong()),
+                    )
+                    .child(
+                        icon_button("tg-left", "panel-left", "Side panel (Cmd+B)")
+                            .on(self.left_open)
+                            .on_click(cx.listener(|w, _, win, cx| {
+                                w.toggle_side(&ToggleSidePanel, win, cx)
+                            })),
+                    )
+                    .child(
+                        icon_button("tg-drawer", "panel-bottom", "Drawer (Cmd+J)")
+                            .on(self.drawer_open)
+                            .on_click(cx.listener(|w, _, win, cx| {
+                                w.toggle_drawer(&ToggleDrawer, win, cx)
+                            })),
+                    )
+                    .child(
+                        icon_button("tg-right", "panel-right", "Assistant (Cmd+L)")
+                            .on(self.right_open)
+                            .on_click(cx.listener(|w, _, win, cx| {
+                                w.toggle_chat(&ToggleChat, win, cx)
+                            })),
+                    ),
             )
+    }
+
+    /// Switch the theme: applies to the next frame, is saved to settings.toml, and re-renders the
+    /// 3D view on the matching backdrop.
+    pub(crate) fn set_theme_mode(&mut self, mode: ThemeMode, cx: &mut Context<Self>) {
+        Theme::set_mode(mode);
+        match settings::save_theme(mode) {
+            Ok(_) => {}
+            Err(e) => self.push_log(LogLevel::Warn, format!("could not save the theme: {e}")),
+        }
+        self.viewport.update(cx, |v, cx| v.theme_changed(cx));
+        cx.notify();
     }
 
     fn render_side(
@@ -1223,7 +1234,7 @@ impl Workspace {
                 },
             ))
             .child(
-                icon_button("drawer-close", "×", false).on_click(cx.listener(|w, _, _, cx| {
+                icon_button("drawer-close", "x", "Close the drawer").on_click(cx.listener(|w, _, _, cx| {
                     w.drawer_open = false;
                     cx.notify();
                 })),
@@ -1760,6 +1771,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::toggle_chat))
             .on_action(cx.listener(Self::toggle_drawer))
             .on_action(cx.listener(Self::focus_code))
+            .on_action(cx.listener(|_, _: &FocusNext, window, cx| window.focus_next(cx)))
+            .on_action(cx.listener(|_, _: &FocusPrev, window, cx| window.focus_prev(cx)))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .when_some(drag_cursor, |d, c| d.cursor(c))
@@ -1769,6 +1782,7 @@ impl Render for Workspace {
             .bg(Theme::bg())
             .text_color(Theme::text())
             .text_size(px(12.))
+            .child(widgets::frame())
             .child(toolbar)
             .child(middle)
             .child(status)

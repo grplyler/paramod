@@ -1,7 +1,9 @@
 //! paramod desktop app (gpui): `paramod [file.pmod]`.
+mod assets;
 mod chat;
 mod doc;
 mod editor;
+mod probe;
 mod settings;
 mod sketch;
 mod theme;
@@ -63,8 +65,9 @@ fn main() {
         engine.set_default_sheet(sheet);
     }
     let engine = engine.shared();
+    theme::Theme::set_mode(settings::load_theme().unwrap_or_default());
 
-    gpui_platform::application().run(move |cx: &mut App| {
+    gpui_platform::application().with_assets(assets::Assets).run(move |cx: &mut App| {
         editor::bind_keys(cx);
         workspace::bind_keys(cx);
         cx.on_action(|_: &Quit, cx: &mut App| cx.quit());

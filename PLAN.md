@@ -227,13 +227,13 @@ gate: cargo run -q --release -p pm-cli -- bench examples/v8.pmod
 gate: cargo build --workspace && cargo test -p pm-app
 
 ### T45 theme-foundation · p:8 · m:sonnet · reads: ui · owns: crates/pm-app/** · deps: T43 T44 · status: todo
-- [ ] `theme.rs`: `ThemeMode` (System, Light, Dark), both palettes and every token in docs/ui.md behind the existing `Theme::*()` calls; follow the OS appearance live; save and load `theme` in settings.toml; unit test that computes contrast for every text token on every surface it is used on, in both themes (4.5:1)
-- [ ] No colour outside theme.rs: replace every hard-coded colour in the crate (viewport overlays and gizmo, sketch paint, editor, dialogs, widgets) with tokens; the 3D backdrop and sketch canvas follow the theme and the viewport's own "Dark" pill goes
-- [ ] `widgets.rs` becomes the one control vocabulary of docs/ui.md (button, ghost button, primary, segmented control, toggle pill, field, slider, row, tabs, menu, dialog shell with shadow), each with hover, pressed, focused, disabled; tooltips on icon-only controls
-- [ ] Icons: vendored 16 px stroke SVGs under crates/pm-app/assets/icons (Lucide, ISC licence, with its licence file; draw equivalents if they cannot be fetched), an asset source, an `icon(name)` widget; replace every text glyph used as an icon
-- [ ] Theme control (System / Light / Dark segmented, icons) at the right of the toolbar
+- [x] `theme.rs`: `ThemeMode` (System, Light, Dark), both palettes and every token in docs/ui.md behind the existing `Theme::*()` calls; follow the OS appearance live; save and load `theme` in settings.toml; unit test that computes contrast for every text token on every surface it is used on, in both themes (4.5:1)
+- [x] No colour outside theme.rs: replace every hard-coded colour in the crate (viewport overlays and gizmo, sketch paint, editor, dialogs, widgets) with tokens; the 3D backdrop and sketch canvas follow the theme and the viewport's own "Dark" pill goes
+- [x] `widgets.rs` becomes the one control vocabulary of docs/ui.md (button, ghost button, primary, segmented control, toggle pill, field, slider, row, tabs, menu, dialog shell with shadow), each with hover, pressed, focused, disabled; tooltips on icon-only controls
+- [x] Icons: vendored 16 px stroke SVGs under crates/pm-app/assets/icons (Lucide, ISC licence, with its licence file; draw equivalents if they cannot be fetched), an asset source, an `icon(name)` widget; replace every text glyph used as an icon
+- [x] Theme control (System / Light / Dark segmented, icons) at the right of the toolbar
 - [ ] Selftest: a `probe` way to click a control by name instead of by pixel (record tagged elements' bounds at paint), used for every control this thread moves; a `theme` section that captures the main window in light and in dark (window only); the full selftest still passes
-- [ ] check: cargo build -p pm-app && cargo test -p pm-app
+- [x] check: cargo build -p pm-app && cargo test -p pm-app
 
 ### T46 polish-shell · p:7 · m:sonnet · reads: ui · owns: crates/pm-app/src/workspace.rs, crates/pm-app/src/workspace/tools.rs, crates/pm-app/src/chat.rs, crates/pm-app/src/editor.rs · shares: crates/pm-app/src/workspace/selftest.rs, crates/pm-app/src/widgets.rs · deps: T45 · status: todo
 - [ ] Toolbar, side panel (Parts, Sketches, Parameters), drawer tabs, status bar, chat panel, code editor and every dialog and menu rebuilt on the docs/ui.md vocabulary, metrics and type scale; remove the toolbar's duplicate view-preset buttons

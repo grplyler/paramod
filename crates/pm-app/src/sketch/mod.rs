@@ -15,7 +15,7 @@ pub mod tools;
 use gpui::{
     App, Bounds, Context, EventEmitter, FocusHandle, Focusable, KeyDownEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels, ScrollDelta, ScrollEvent, SharedString, Window, canvas, div,
-    prelude::*, px, rgba,
+    prelude::*, px,
 };
 use expr::Field;
 use model::{CTool, DimPlan, Sel, Snap, SnapKind, V2, View2};
@@ -649,21 +649,8 @@ impl SketchEditor {
                     .child(format!("{} · {}", self.doc.name, plane_name(self.doc.plane))),
             )
             .child(
-                div()
-                    .id("sk-finish")
-                    .flex()
-                    .flex_none()
+                crate::widgets::primary_button("sk-finish", "Finish sketch")
                     .whitespace_nowrap()
-                    .items_center()
-                    .h(px(22.))
-                    .px(px(10.))
-                    .rounded(px(3.))
-                    .text_size(px(12.))
-                    .cursor_pointer()
-                    .text_color(gpui::white())
-                    .bg(Theme::accent())
-                    .hover(|s| s.bg(rgba(0x5c9dffff)))
-                    .child("Finish sketch")
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(SketchEvent::Finished))),
             )
     }

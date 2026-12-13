@@ -179,6 +179,22 @@ impl Drv {
     }
 
     /// A real double click: two press/release pairs, the second with `click_count` 2.
+    /// Window centre of the element tagged `name` (see `probe.rs`), if it was drawn last frame.
+    fn probe_pt(&self, name: &str) -> Option<Pt> {
+        crate::probe::bounds(name).map(centre)
+    }
+
+    /// Click the element tagged `name`; a missing tag is a failed check (with what is tagged).
+    async fn click_p(&mut self, name: &str) {
+        match self.probe_pt(name) {
+            Some(at) => self.click(at).await,
+            None => {
+                let have = crate::probe::names().join(" ");
+                self.check(&format!("probe {name}"), false, format!("not drawn; tagged: {have}"));
+            }
+        }
+    }
+
     async fn dclick(&self, (x, y): Pt) {
         self.mv((x, y), false).await;
         for n in 1..=2 {
@@ -408,38 +424,14 @@ const NONE: Modifiers = Modifiers {
     function: false,
 };
 
-// Toolbar and strip positions (window coordinates, 1440x900 content): read off the screenshots.
-const TB_Y: f32 = 18.;
-const TAB_Y: f32 = 609.;
-// The Motion tab in the drawer strip (after Console).
-const MOTION_TAB_X: f32 = 596.;
-// Motion tab controls (see 81-motion-tab.png, window y = screenshot y - 32).
+// Motion tab controls (see 81-motion-tab.png, window y = screenshot y - 32); T47 moves them to probes.
 const MOTION_ROW_Y: f32 = 644.;
 const MOTION_PLAY_X: f32 = 518.;
 const MOTION_SPEED2_X: f32 = 754.;
-// Bool and choice param controls on the controls test model (see 20-controls.png).
-const TOGGLE_X: f32 = 27.;
-const TOGGLE_Y: f32 = 299.;
-const SELECT_X: f32 = 100.;
-const SELECT_Y: f32 = 354.;
 // Sketch toolbar (window coordinates = screenshot y - 32): tool bar, constraint bar.
-const SKETCH_BAR_Y: f32 = 53.;
 const CONSTRAINT_Y: f32 = 83.;
-const FINISH_X: f32 = 1044.;
-// The viewport's own "Fit" pill (top right of the 3D view).
-const VP_FIT_X: f32 = 1071.;
-const VP_FIT_Y: f32 = 59.;
-// Parts tree (see 40-assembly-tree.png): window y of the first row, eye column.
-const TREE_ROW0_Y: f32 = 69.;
-const TREE_EYE_X: f32 = 28.;
-// Parameters manager (no sketches in the model) and the Add parameter dialog.
-const PARAM_PLUS_X: f32 = 261.;
-const PARAM_HEADER_Y: f32 = 182.;
 const DIALOG_FIELD_X: f32 = 720.;
 const DIALOG_VALUE_Y: f32 = 427.;
-const DIALOG_ADD_X: f32 = 870.;
-const DIALOG_BUTTON_Y: f32 = 593.;
-// Drawings tab: the sheet-size selector (see 10-drawings.png, window y = screenshot y - 32).
 const SHEET_SELECT_X: f32 = 634.;
 const SHEET_SELECT_Y: f32 = 648.;
 const FIX_X: f32 = 919.;
@@ -478,6 +470,62 @@ async fn script(d: &mut Drv) {
             format!("{mcp:?}"),
         );
     }
+    // The default theme of the whole run (the screenshots and pixel clicks of the other sections
+    // were taken in dark): `PM_SELFTEST_THEME=light|system` runs everything in another one.
+    let run_theme = std::env::var("PM_SELFTEST_THEME")
+        .ok()
+        .and_then(|v| ThemeMode::parse(&v))
+        .unwrap_or(ThemeMode::Dark);
+    if d.want("theme") {
+        // ---- theme control: System / Light / Dark, saved, and the window repaints ----
+        d.click_p("theme-light").await;
+        d.sleep(900).await;
+        d.idle().await;
+        let saved = crate::settings::load_theme();
+        d.check(
+            "theme: Light switches the palette and is saved to settings.toml",
+            Theme::mode() == ThemeMode::Light && !Theme::is_dark() && saved == Some(ThemeMode::Light),
+            format!("mode={:?} dark={} saved={saved:?}", Theme::mode(), Theme::is_dark()),
+        );
+        d.shot("theme-light").await;
+        d.click_p("theme-dark").await;
+        d.sleep(900).await;
+        d.idle().await;
+        let saved = crate::settings::load_theme();
+        d.check(
+            "theme: Dark switches back and is saved",
+            Theme::mode() == ThemeMode::Dark && Theme::is_dark() && saved == Some(ThemeMode::Dark),
+            format!("mode={:?} dark={} saved={saved:?}", Theme::mode(), Theme::is_dark()),
+        );
+        d.shot("theme-dark").await;
+        d.click_p("theme-system").await;
+        d.act(|_, w, cx| {
+            Theme::set_os_appearance(gpui::WindowAppearance::Light);
+            cx.notify();
+            let _ = w;
+        });
+        d.sleep(300).await;
+        let light = !Theme::is_dark();
+        d.act(|_, _, cx| {
+            Theme::set_os_appearance(gpui::WindowAppearance::Dark);
+            cx.notify();
+        });
+        d.sleep(300).await;
+        d.check(
+            "theme: System follows the OS appearance live",
+            light && Theme::is_dark() && crate::settings::load_theme() == Some(ThemeMode::System),
+            format!("light then dark; saved={:?}", crate::settings::load_theme()),
+        );
+        // The tagged controls are all there.
+        let missing: Vec<&str> = ["tb-new", "tb-open", "tb-save", "tb-export", "tg-left", "tg-drawer", "tg-right", "vp-edges"]
+            .into_iter()
+            .filter(|n| crate::probe::bounds(n).is_none())
+            .collect();
+        d.check("probe: toolbar and viewport controls are tagged", missing.is_empty(), format!("missing {missing:?}"));
+    }
+    Theme::set_mode(run_theme);
+    d.act(|w, _, cx| w.set_theme_mode(run_theme, cx));
+    d.sleep(600).await;
     if d.want("params") {
         // ---- param sliders: real drag across the track ----
         let b = d.read(|w, _| w.slider_bounds.get("flange").map(|c| c.get()));
@@ -631,7 +679,7 @@ async fn script(d: &mut Drv) {
             d.tris() > 0 && d.read(|w, _| !w.snap.parts.is_empty()),
             format!("tris={}", d.tris()),
         );
-        d.click((380., TAB_Y)).await;
+        d.click_p("drawer-tab-1").await;
         d.shot("04-problems").await;
         // diagnostic row -> jump to line
         d.click((700., 641.)).await;
@@ -670,9 +718,9 @@ async fn script(d: &mut Drv) {
     }
     if d.want("viewport") {
         // ---- viewport ----
-        d.click((1190., TB_Y)).await; // Front
+        d.click_p("vp-view-Front").await; // Front
         d.idle().await;
-        d.click((1319., TB_Y)).await; // Fit
+        d.click_p("vp-fit").await; // Fit
         d.sleep(500).await;
         let (cam, area, _, _) = d.view();
         let c = centre(area);
@@ -681,7 +729,7 @@ async fn script(d: &mut Drv) {
             cam.pitch.abs() < 0.05 && cam.yaw.abs() < 0.05,
             format!("yaw={:.2} pitch={:.2}", cam.yaw, cam.pitch),
         );
-        d.click((1145., TB_Y)).await; // Iso
+        d.click_p("vp-view-Iso").await; // Iso
         d.sleep(300).await;
         let (cam0, ..) = d.view();
         d.drag(c, (c.0 + 120., c.1 - 50.), 10, MouseButton::Left, NONE)
@@ -749,8 +797,8 @@ async fn script(d: &mut Drv) {
             (cam5.distance - cam4.distance).abs() > 1e-3,
             format!("distance {:.1} -> {:.1}", cam4.distance, cam5.distance),
         );
-        d.click((1319., TB_Y)).await; // Fit
-        d.click((1233., TB_Y)).await; // Top
+        d.click_p("vp-fit").await; // Fit
+        d.click_p("vp-view-Top").await; // Top
         d.sleep(500).await;
         let (cam6, ..) = d.view();
         d.check(
@@ -759,8 +807,8 @@ async fn script(d: &mut Drv) {
             format!("pitch={:.2}", cam6.pitch),
         );
         d.shot("06-top").await;
-        d.click((1145., TB_Y)).await; // Iso
-        d.click((1319., TB_Y)).await; // Fit
+        d.click_p("vp-view-Iso").await; // Iso
+        d.click_p("vp-fit").await; // Fit
         d.sleep(800).await;
 
         // picking: click on the model, then on empty space
@@ -803,48 +851,35 @@ async fn script(d: &mut Drv) {
             format!("hovered={:?}", d.view().2),
         );
         // parts tree
-        d.click((100., 76.)).await;
+        d.click_p("part-0").await;
         let sel = d.read(|w, cx| (w.selected_part, w.viewport.read(cx).selected()));
         d.check(
             "parts tree: click selects the part in the viewport",
             sel == (Some(0), Some(0)),
             format!("{sel:?}"),
         );
-        d.click((100., 76.)).await;
+        d.click_p("part-0").await;
         d.check(
             "parts tree: second click deselects",
             d.read(|w, _| w.selected_part.is_none()),
             "",
         );
         // display toggles
-        d.click((317., 59.)).await;
+        d.click_p("vp-edges").await;
         let e1 = d.read(|w, cx| w.viewport.read(cx).display().edges);
-        d.click((317., 59.)).await;
+        d.click_p("vp-edges").await;
         let e2 = d.read(|w, cx| w.viewport.read(cx).display().edges);
         d.check(
             "display toggle: Edges off then on",
             !e1 && e2,
             format!("{e1} then {e2}"),
         );
-        let b0 = d.read(|w, cx| w.viewport.read(cx).display().backdrop);
-        d.click((549., 59.)).await;
-        d.sleep(600).await;
-        let b1 = d.read(|w, cx| w.viewport.read(cx).display().backdrop);
-        d.shot("08-backdrop-next").await;
-        d.click((549., 59.)).await;
-        d.click((549., 59.)).await;
-        let b3 = d.read(|w, cx| w.viewport.read(cx).display().backdrop);
-        d.check(
-            "display toggle: backdrop cycles and returns after three clicks",
-            b0 != b1 && b0 == b3,
-            format!("{b0:?} -> {b1:?} ... {b3:?}"),
-        );
-        d.click((496., 59.)).await; // Ortho
+        d.click_p("vp-ortho").await;
         d.sleep(600).await;
         let ortho = d.read(|w, cx| w.viewport.read(cx).display().ortho);
         let cam_o = d.view().0.ortho;
         d.shot("08b-ortho").await;
-        d.click((496., 59.)).await;
+        d.click_p("vp-ortho").await;
         d.check(
             "display toggle: Ortho switches the camera projection",
             ortho && cam_o && !d.view().0.ortho,
@@ -905,12 +940,12 @@ async fn script(d: &mut Drv) {
         let dy2 = 900. - 24. - h1 - 1.;
         d.drag((700., dy2), (700., dy2 + 120.), 6, MouseButton::Left, NONE)
             .await;
-        d.click((1366., TB_Y)).await;
+        d.click_p("tg-left").await;
         let t1 = d.read(|w, _| w.left_open);
-        d.click((1366., TB_Y)).await;
-        d.click((1418., TB_Y)).await;
+        d.click_p("tg-left").await;
+        d.click_p("tg-right").await;
         let t2 = d.read(|w, _| w.right_open);
-        d.click((1418., TB_Y)).await;
+        d.click_p("tg-right").await;
         d.key("cmd-j").await;
         let t3 = d.read(|w, _| w.drawer_open);
         d.key("cmd-j").await;
@@ -922,7 +957,7 @@ async fn script(d: &mut Drv) {
     }
     if d.want("drawings") {
         // ---- drawings tab ----
-        d.click((457., TAB_Y)).await;
+        d.click_p("drawer-tab-2").await;
         let drawn = d
             .until(30_000, |w, _| {
                 !w.sheets.items.is_empty() && w.sheets.rev == Some(w.snap.revision)
@@ -967,7 +1002,7 @@ async fn script(d: &mut Drv) {
         // (housing has its own `sheet A3` line, which always wins; use a drawing without one.)
         d.act(|w, _, _| w.open_path(PathBuf::from("examples/sketch_plate.pmod")));
         d.idle().await;
-        d.click((457., TAB_Y)).await;
+        d.click_p("drawer-tab-2").await;
         d.until(30_000, |w, _| !w.sheets.items.is_empty() && w.sheets.rev == Some(w.snap.revision)).await;
         d.sleep(300).await;
         let first = d.read(|w, _| w.sheets.items.first().map(|s| s.aspect));
@@ -1008,9 +1043,9 @@ async fn script(d: &mut Drv) {
     }
     if d.want("menus") {
         // ---- console, export menu, examples menu ----
-        d.click((530., TAB_Y)).await;
+        d.click_p("drawer-tab-3").await;
         d.shot("12-console").await;
-        d.click((283., TB_Y)).await;
+        d.click_p("tb-export").await;
         let eo = d.read(|w, _| w.export_open);
         d.shot("13-export-menu").await;
         d.click((700., 400.)).await;
@@ -1019,11 +1054,12 @@ async fn script(d: &mut Drv) {
             eo && !d.read(|w, _| w.export_open),
             format!("opened={eo}"),
         );
-        d.click((350., TB_Y)).await;
+        d.click_p("tb-examples").await;
         let xo = d.read(|w, _| w.examples_open);
         d.shot("14-examples-menu").await;
         d.check("examples menu: opens", xo, "");
-        d.click((350., 74.)).await;
+        let first = format!("example-{}", pm_engine::examples()[0].0);
+        d.click_p(&first).await;
         d.idle().await;
         let loaded = d.read(|w, _| {
             (
@@ -1042,7 +1078,7 @@ async fn script(d: &mut Drv) {
         );
         d.sleep(600).await;
         d.shot("15-example-loaded").await;
-        d.click((457., TAB_Y)).await;
+        d.click_p("drawer-tab-2").await;
         let drawn = d
             .until(30_000, |w, _| {
                 !w.sheets.items.is_empty() && w.sheets.rev == Some(w.snap.revision)
@@ -1058,7 +1094,7 @@ async fn script(d: &mut Drv) {
         d.scroll((700., 760.), ScrollDelta::Lines(point(0., -6.)), NONE);
         d.sleep(300).await;
         d.shot("15c-example-drawings-scrolled").await;
-        d.click((313., TAB_Y)).await;
+        d.click_p("drawer-tab-0").await;
     }
     if d.want("exports") {
         // ---- exports (dialog bypassed) ----
@@ -1116,7 +1152,7 @@ async fn script(d: &mut Drv) {
             ),
         );
         d.click((900., 400.)).await; // focus nothing special
-        d.click((313., TAB_Y)).await;
+        d.click_p("drawer-tab-0").await;
         d.click((900., 800.)).await;
         d.key("cmd-down").await;
         d.type_text("\n// edited by selftest\n").await;
@@ -1260,7 +1296,7 @@ async fn script(d: &mut Drv) {
                 .map(|p| p.value.clone())
         });
         let tris0 = d.tris();
-        d.click((TOGGLE_X, TOGGLE_Y)).await;
+        d.click_p("toggle-holey").await;
         d.idle().await;
         let t1 = d.read(|w, _| {
             w.snap
@@ -1275,10 +1311,10 @@ async fn script(d: &mut Drv) {
             format!("{t0:?} -> {t1:?}, tris {tris0} -> {}", d.tris()),
         );
         d.shot("21-toggle").await;
-        d.click((SELECT_X, SELECT_Y)).await;
+        d.click_p("param-style-select").await;
         let open = d.read(|w, _| w.open_select.clone());
         d.shot("22-select-open").await;
-        d.click((SELECT_X, SELECT_Y + 30.)).await;
+        d.click_p("param-style-opt-1").await;
         d.idle().await;
         let st = d.read(|w, _| {
             w.snap
@@ -1510,7 +1546,7 @@ async fn script(d: &mut Drv) {
         d.shot("53-constrained").await;
         d.check("loop: sketch is fully constrained (0 dof)", n == 5 && dof == 0 && conv, format!("entities={n} dof={dof} converged={conv}"));
         // Finish sketch with the button, then extrude as a new part.
-        d.click((FINISH_X, SKETCH_BAR_Y)).await;
+        d.click_p("sk-finish").await;
         let out = d.until(3_000, |w, _| w.tools.sketch.is_none()).await;
         d.check("loop: Finish sketch button returns to 3D", out, "");
         d.act(|w, win, cx| {
@@ -1530,7 +1566,7 @@ async fn script(d: &mut Drv) {
             pv.is_some_and(|(s, v)| (s[0] - 40.).abs() < 0.1 && (s[1] - 25.).abs() < 0.1 && (s[2] - 10.).abs() < 0.1 && (v - want_vol).abs() < want_vol * 0.02),
             format!("{pv:?} want volume ~{want_vol:.0}"),
         );
-        d.click((VP_FIT_X, VP_FIT_Y)).await; // the camera still frames the old pin: Fit
+        d.click_p("vp-fit").await; // the camera still frames the old pin: Fit
         d.shot("54-extruded").await;
         // Change the params and the part follows.
         d.act(|w, _, _| w.doc.send(Request::SetParam("w".into(), Value::Num(60.))));
@@ -1543,7 +1579,7 @@ async fn script(d: &mut Drv) {
         d.sleep(300).await;
         let pv = part(d);
         d.check("loop: changing param h to 35 changes depth and the circle follows", pv.is_some_and(|(s, v)| (s[1] - 35.).abs() < 0.1 && v < 60. * 35. * 10. - 100.), format!("{pv:?}"));
-        d.click((VP_FIT_X, VP_FIT_Y)).await;
+        d.click_p("vp-fit").await;
         d.shot("55-param-followed").await;
         // Re-enter the sketch and edit the `w` dimension by double click.
         d.act(|w, _, cx| w.enter_sketch("sketch1", cx));
@@ -1584,7 +1620,7 @@ async fn script(d: &mut Drv) {
         d.idle().await;
         d.sleep(400).await;
         d.shot("60-params-before").await;
-        d.click((PARAM_PLUS_X, PARAM_HEADER_Y)).await;
+        d.click_p("param-add").await;
         let open = d.read(|w, _| w.tools.dialog.is_some());
         d.check("params ui: the + button opens the Add parameter dialog", open, "");
         d.type_text("gap").await;
@@ -1592,13 +1628,13 @@ async fn script(d: &mut Drv) {
         d.key("cmd-a").await; // the value field starts with 10: select it, then type over it
         d.type_text("3").await;
         d.shot("61-params-typed").await;
-        d.click((DIALOG_ADD_X, DIALOG_BUTTON_Y)).await;
+        d.click_p("dialog-ok").await;
         d.idle().await;
         let added = d.until(5_000, |w, _| w.snap.params.iter().any(|p| p.name == "gap")).await;
         d.check("params ui: typing a name and value and clicking Add adds the param", added && num_of(d.param("gap")) == 3., format!("{:?}", d.param("gap")));
         d.shot("62-params-added").await;
         // rename through the pencil: the name becomes a field; Enter applies
-        d.click((47., 344.)).await;
+        d.click_p("param-rename-gap").await;
         d.key("cmd-a").await;
         d.type_text("clearance").await;
         d.shot("63-params-renaming").await;
@@ -1608,12 +1644,12 @@ async fn script(d: &mut Drv) {
         d.check("params ui: pencil, typing a new name and Enter renames the param", renamed, format!("{:?}", d.read(|w, _| w.snap.params.iter().map(|p| p.name.clone()).collect::<Vec<_>>())));
         d.shot("64-params-renamed").await;
         // delete: the cross on a used param is refused with the lines using it, on an unused one removes it
-        d.click((56., 210.)).await;
+        d.click_p("param-delete-w").await;
         let refused = d.until(5_000, |w, _| w.tools.op_errors.contains_key("w")).await;
         let still = d.read(|w, _| w.snap.params.iter().any(|p| p.name == "w"));
         d.check("params ui: the cross on a used param is refused and the param stays", refused && still, format!("{:?}", d.read(|w, _| w.tools.op_errors.get("w").cloned())));
         d.shot("65-params-refused").await;
-        d.click((101., 373.)).await; // the refusal above pushed the rows down by 30
+        d.click_p("param-delete-clearance").await;
         d.idle().await;
         let gone = d.until(5_000, |w, _| !w.snap.params.iter().any(|p| p.name == "clearance")).await;
         d.check("params ui: the cross on an unused param removes it", gone, "");
@@ -1629,31 +1665,29 @@ async fn script(d: &mut Drv) {
         let leaves = d.read(|w, _| w.first_assembly().map(|a| a.1.len()).unwrap_or(0));
         d.check("assembly ui: the table opens with its instances listed", leaves >= 5, format!("{leaves} leaves"));
         // collapse and expand by clicking the assembly row
-        d.click((120., TREE_ROW0_Y)).await;
+        d.click_p("part-0").await;
         let c1 = d.read(|w, _| w.tools.collapsed.len());
         d.shot("71-tree-collapsed").await;
-        d.click((120., TREE_ROW0_Y)).await;
+        d.click_p("part-0").await;
         let c2 = d.read(|w, _| w.tools.collapsed.len());
         d.check("assembly ui: clicking the assembly row collapses then expands it", c1 == 1 && c2 == 0, format!("collapsed {c1} then {c2}"));
         // eye on the first leg
-        let leg1_y = TREE_ROW0_Y + 26. * 2.;
-        d.click((TREE_EYE_X, leg1_y)).await;
+        d.click_p("eye-2").await;
         let h1 = d.read(|w, _| w.hidden_parts().len());
         let collapsed_by_eye = d.read(|w, _| w.tools.collapsed.len());
         d.shot("72-tree-leg-hidden").await;
-        d.click((TREE_EYE_X, leg1_y)).await;
+        d.click_p("eye-2").await;
         let h2 = d.read(|w, _| w.hidden_parts().len());
         d.check("assembly ui: the eye hides one instance and shows it again", h1 == 1 && h2 == 0 && collapsed_by_eye == 0, format!("hidden {h1} then {h2}, collapsed {collapsed_by_eye}"));
         // eye on the assembly hides every instance
-        d.click((14., TREE_ROW0_Y)).await;
+        d.click_p("eye-0").await;
         let all = d.read(|w, _| w.hidden_parts().len());
         d.shot("73-tree-all-hidden").await;
-        d.click((14., TREE_ROW0_Y)).await;
+        d.click_p("eye-0").await;
         let none = d.read(|w, _| w.hidden_parts().len());
         d.check("assembly ui: the eye on the assembly hides all of its instances", all == leaves && none == 0, format!("{all} of {leaves} hidden, then {none}"));
         // alt-click isolates one instance
-        let leg3_y = TREE_ROW0_Y + 26. * 4.;
-        let at = (120., leg3_y);
+        let at = d.probe_pt("part-4").unwrap_or((120., 200.));
         d.mv(at, false).await;
         d.down(at, MouseButton::Left, ALT).await;
         d.up(at, MouseButton::Left, ALT).await;
@@ -1668,12 +1702,11 @@ async fn script(d: &mut Drv) {
         let back = d.read(|w, _| w.hidden_parts().len());
         d.check("assembly ui: alt-click again brings everything back", back == 0, format!("{back} hidden"));
         // click a row to select its instance in the viewport
-        let leg2_y = TREE_ROW0_Y + 26. * 3.;
-        d.click((120., leg2_y)).await;
+        d.click_p("part-3").await;
         let sel = d.read(|w, cx| w.viewport.read(cx).selected());
         d.shot("75-tree-selected").await;
         d.check("assembly ui: clicking an instance row selects it in the viewport", sel.is_some(), format!("{sel:?}"));
-        d.click((120., leg2_y)).await;
+        d.click_p("part-3").await;
         let sel2 = d.read(|w, cx| w.viewport.read(cx).selected());
         d.check("assembly ui: clicking it again clears the selection", sel2.is_none(), format!("{sel2:?}"));
         // the other two bundled assembly examples open cleanly in the app
@@ -1770,7 +1803,7 @@ async fn v8_script(d: &mut Drv) {
         cx.notify();
     });
     d.sleep(200).await;
-    d.click((MOTION_TAB_X, TAB_Y)).await;
+    d.click_p("drawer-tab-4").await;
     let show = d.read(|w, _| w.snap.motions.iter().position(|m| m.1.name == "show"));
     d.check("v8: the model has a study called show", show.is_some(), format!("{:?}", d.read(|w, _| w.snap.motions.iter().map(|m| m.1.name.clone()).collect::<Vec<_>>())));
     d.act(move |w, _, cx| w.motion_pick_study(show.unwrap_or(0), cx));
@@ -1814,8 +1847,7 @@ async fn v8_script(d: &mut Drv) {
     for _ in 0..3 {
         d.key("+").await; // zoom in with the keypad plus
     }
-    let (ax, ay) = (f32::from(area.origin.x), f32::from(area.origin.y) + f32::from(area.size.height));
-    d.click((ax + 8. + 2. + 24., ay - 8. - 2. - 10.)).await; // the Section pill
+    d.click_p("vp-section").await;
     d.act(|w, _, cx| {
         w.viewport.update(cx, |v, cx| {
             let mut s = v.section();
@@ -1867,8 +1899,8 @@ async fn settle(d: &Drv) {
 async fn nav_script(d: &mut Drv) {
     use pm_render::ViewPreset as V;
     let cam = |d: &Drv| d.read(|w, cx| w.viewport.read(cx).probe().0);
-    d.click((1145., TB_Y)).await; // Iso (the button frames the model)
-    d.click((1319., TB_Y)).await; // Fit
+    d.click_p("vp-view-Iso").await; // Iso (the button frames the model)
+    d.click_p("vp-fit").await; // Fit
     settle(d).await;
     d.sleep(300).await;
     let (_, area, ..) = d.view();
@@ -1895,8 +1927,8 @@ async fn nav_script(d: &mut Drv) {
     d.check("nav: shift+alt+left-drag pans", (c5.target - c4.target).length() > 1e-3 && (c5.yaw - c4.yaw).abs() < 1e-4, format!("target moved {:.3}", (c5.target - c4.target).length()));
 
     // wheel zooms toward the cursor: the model point under the cursor stays under it
-    d.click((1145., TB_Y)).await;
-    d.click((1319., TB_Y)).await;
+    d.click_p("vp-view-Iso").await;
+    d.click_p("vp-fit").await;
     settle(d).await;
     d.sleep(200).await;
     let (cm, area, ..) = d.view();
@@ -1936,8 +1968,8 @@ async fn nav_script(d: &mut Drv) {
     d.check("nav: pinch zooms in toward the cursor", cq.distance < co.distance * 0.85 && (cq.target - co.target).length() > 1e-4, format!("distance {:.1} -> {:.1}", co.distance, cq.distance));
 
     // ---- keys (the viewport has focus after the mouse down above) ----
-    d.click((1145., TB_Y)).await;
-    d.click((1319., TB_Y)).await;
+    d.click_p("vp-view-Iso").await;
+    d.click_p("vp-fit").await;
     settle(d).await;
     d.act(|w, win, cx| { let h = w.viewport.read(cx).focus_handle(cx); win.focus(&h, cx); });
     d.sleep(100).await;
@@ -2036,7 +2068,7 @@ async fn nav_script(d: &mut Drv) {
     }));
 
     // ---- gizmo ----
-    d.click((1145., TB_Y)).await; // Iso
+    d.click_p("vp-view-Iso").await; // Iso
     settle(d).await;
     d.sleep(300).await;
     let gb = d.read(|w, cx| w.viewport.read(cx).gizmo_bounds());
@@ -2072,11 +2104,11 @@ async fn nav_script(d: &mut Drv) {
     d.check("nav: dragging the gizmo orbits and returns to perspective", (kg.yaw - k.yaw).abs() > 0.2 && !kg.ortho, format!("yaw {:.2} -> {:.2}", k.yaw, kg.yaw));
 
     // ---- the existing view buttons share the code ----
-    d.click((1190., TB_Y)).await; // Front
+    d.click_p("vp-view-Front").await; // Front
     settle(d).await;
     let k = cam(d);
     d.check("nav: the Front button is the same orthographic Front view", super::super::viewport::nav::axis_view(&k) == Some(V::Front) && k.ortho, format!("ortho={}", k.ortho));
-    d.click((1145., TB_Y)).await; // Iso
+    d.click_p("vp-view-Iso").await; // Iso
     settle(d).await;
     d.check("nav: the Iso button is perspective", !cam(d).ortho, "");
 
@@ -2145,7 +2177,7 @@ async fn motion_script(d: &mut Drv) {
         cx.notify();
     });
     d.sleep(200).await;
-    d.click((MOTION_TAB_X, TAB_Y)).await;
+    d.click_p("drawer-tab-4").await;
     let on_tab = d.read(|w, _| w.drawer_tab == motion::MOTION_TAB);
     d.check("motion: clicking the Motion tab opens it", on_tab, format!("tab {}", d.read(|w, _| w.drawer_tab)));
     let solved = d.until(30_000, |w, _| w.motion.result.is_some()).await;
@@ -2266,9 +2298,7 @@ async fn motion_script(d: &mut Drv) {
     });
 
     // Section view: toggle with a real click on the viewport pill, then each axis.
-    let (area, _) = d.read(|w, cx| (w.viewport.read(cx).probe().1, ()));
-    let (ax, ay) = (f32::from(area.origin.x), f32::from(area.origin.y) + f32::from(area.size.height));
-    d.click((ax + 8. + 2. + 24., ay - 8. - 2. - 10.)).await;
+    d.click_p("vp-section").await;
     let on = d.read(|w, cx| w.viewport.read(cx).section().on);
     d.check("section: the Section pill toggles the cut", on, format!("on={on}"));
     d.act(|w, _, cx| w.motion_set_time(0.25, cx));

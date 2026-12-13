@@ -3,7 +3,7 @@
 //! engine tools, and the engine's `on_change` refreshes the rest of the UI.
 use crate::editor::{EditorEvent, EditorOpts, TextEditor};
 use crate::theme::Theme;
-use crate::widgets::{button, chip, icon_button, primary_button};
+use crate::widgets::{button, icon_button, primary_button, status_chip};
 use futures::StreamExt;
 use gpui::{
     Context, Entity, FocusHandle, Focusable, ScrollHandle, SharedString, Subscription, Window, div,
@@ -236,7 +236,7 @@ impl Render for ChatPanel {
                     }),
             )
             .child(
-                icon_button("chat-clear", "⌫", false)
+                icon_button("chat-clear", "eraser", "Clear conversation")
                     .on_click(cx.listener(|p, _, _, cx| p.clear(cx))),
             );
 
@@ -307,9 +307,9 @@ impl Render for ChatPanel {
                     done,
                 } => {
                     let (color, mark) = match done {
-                        None => (Theme::info(), "…"),
-                        Some((true, _)) => (Theme::ok(), "✓"),
-                        Some((false, _)) => (Theme::error(), "✕"),
+                        None => (Theme::info(), "ellipsis"),
+                        Some((true, _)) => (Theme::ok(), "check"),
+                        Some((false, _)) => (Theme::error(), "x"),
                     };
                     let open = self.expanded_tool.as_deref() == Some(id.as_str());
                     let idc = id.clone();
@@ -330,7 +330,7 @@ impl Render for ChatPanel {
                                         };
                                     cx.notify();
                                 }))
-                                .child(chip(format!("{mark} {name}"), color)),
+                                .child(status_chip(mark, name.clone(), color)),
                         )
                         .when(open, |d| {
                             let summary = done.as_ref().map(|(_, s)| s.clone()).unwrap_or_default();
