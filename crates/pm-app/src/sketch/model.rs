@@ -153,12 +153,16 @@ pub fn bbox(doc: &SketchDoc) -> Option<(V2, V2)> {
 pub enum Sel {
     Point(String),
     Entity(String),
+    /// A constraint or dimension, by its index in `SketchDoc::constraints`.
+    Constraint(usize),
 }
 
 impl Sel {
+    /// The point or entity name ("" for a constraint).
     pub fn name(&self) -> &str {
         match self {
             Sel::Point(n) | Sel::Entity(n) => n,
+            Sel::Constraint(_) => "",
         }
     }
 }
@@ -448,6 +452,7 @@ pub fn delete(doc: &mut SketchDoc, sel: &[Sel]) -> bool {
             gone_ents.push(e.name.clone());
         }
     }
+    let gone_cons: Vec<usize> = sel.iter().filter_map(|s| if let Sel::Constraint(i) = s { Some(*i) } else { None }).collect();
     let before = (doc.points.len(), doc.entities.len(), doc.constraints.len());
     let removed: Vec<SkEntity> = doc.entities.iter().filter(|e| gone_ents.contains(&e.name)).cloned().collect();
     doc.entities.retain(|e| !gone_ents.contains(&e.name));
@@ -459,7 +464,12 @@ pub fn delete(doc: &mut SketchDoc, sel: &[Sel]) -> bool {
         }
     }
     doc.points.retain(|p| !gone_pts.contains(&p.name));
-    doc.constraints.retain(|c| !c.refs.iter().any(|r| gone_pts.contains(r) || gone_ents.contains(r)));
+    let mut ci = 0;
+    doc.constraints.retain(|c| {
+        let i = ci;
+        ci += 1;
+        !gone_cons.contains(&i) && !c.refs.iter().any(|r| gone_pts.contains(r) || gone_ents.contains(r))
+    });
     if doc.solved.points.len() != doc.points.len() || doc.solved.radii.len() != doc.entities.len() {
         doc.solved = Default::default();
     }
@@ -528,6 +538,7 @@ pub fn drag_step(start: &SketchDoc, moved: &[(String, V2)], delta: V2) -> Option
 /// The points a selection drags: a point itself, or all points of an entity.
 pub fn drag_points(doc: &SketchDoc, what: &Sel) -> Vec<String> {
     match what {
+        Sel::Constraint(_) => vec![],
         Sel::Point(n) => vec![n.clone()],
         Sel::Entity(n) => match entity_index(doc, n) {
             Some(i) => {
@@ -576,4 +587,387 @@ pub fn solve_state(doc: &SketchDoc) -> SolveState {
     } else {
         SolveState::Under
     }
+}
+
+// ---- constraint tools ---------------------------------------------------------------------------
+
+/// The constraint buttons. Each applies to the current selection and is greyed out when
+/// `constraints_for` finds nothing to add.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CTool {
+    Coincident,
+    Horizontal,
+    Vertical,
+    Parallel,
+    Perpendicular,
+    Tangent,
+    Equal,
+    Midpoint,
+    Fix,
+}
+
+impl CTool {
+    pub const ALL: [CTool; 9] = [
+        CTool::Coincident,
+        CTool::Horizontal,
+        CTool::Vertical,
+        CTool::Parallel,
+        CTool::Perpendicular,
+        CTool::Tangent,
+        CTool::Equal,
+        CTool::Midpoint,
+        CTool::Fix,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            CTool::Coincident => "Coincident",
+            CTool::Horizontal => "Horizontal",
+            CTool::Vertical => "Vertical",
+            CTool::Parallel => "Parallel",
+            CTool::Perpendicular => "Perpendicular",
+            CTool::Tangent => "Tangent",
+            CTool::Equal => "Equal",
+            CTool::Midpoint => "Midpoint",
+            CTool::Fix => "Fix",
+        }
+    }
+    /// What the tool needs selected, for the hint when it does not fit.
+    pub fn needs(self) -> &'static str {
+        match self {
+            CTool::Coincident => "two points, or a point and a line, arc or circle",
+            CTool::Horizontal | CTool::Vertical => "one or more lines",
+            CTool::Parallel | CTool::Perpendicular => "two lines",
+            CTool::Tangent => "a line and an arc or circle",
+            CTool::Equal => "two or more lines",
+            CTool::Midpoint => "a point and a line",
+            CTool::Fix => "one or more points",
+        }
+    }
+}
+
+/// A selection sorted by what it is.
+#[derive(Default, Debug)]
+pub struct Picked {
+    pub points: Vec<String>,
+    pub lines: Vec<String>,
+    /// Arcs and circles.
+    pub rounds: Vec<String>,
+}
+
+pub fn picked(doc: &SketchDoc, sel: &[Sel]) -> Picked {
+    let mut p = Picked::default();
+    for s in sel {
+        match s {
+            Sel::Point(n) if point_index(doc, n).is_some() => p.points.push(n.clone()),
+            Sel::Entity(n) => match entity_index(doc, n).map(|i| &doc.entities[i].kind) {
+                Some(E::Line { .. }) => p.lines.push(n.clone()),
+                Some(E::Arc { .. }) | Some(E::Circle { .. }) => p.rounds.push(n.clone()),
+                None => {}
+            },
+            _ => {}
+        }
+    }
+    p
+}
+
+fn same_refs(a: &[String], b: &[&str], unordered: bool) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    if unordered {
+        let mut x: Vec<&str> = a.iter().map(String::as_str).collect();
+        let mut y = b.to_vec();
+        x.sort();
+        y.sort();
+        x == y
+    } else {
+        a.iter().map(String::as_str).eq(b.iter().copied())
+    }
+}
+
+/// Is there already a constraint of this kind on these names?
+pub fn has_constraint(doc: &SketchDoc, kind: K, refs: &[&str]) -> bool {
+    let unordered = matches!(kind, K::Coincident | K::Parallel | K::Perpendicular | K::Equal | K::Distance);
+    doc.constraints.iter().any(|c| c.kind == kind && same_refs(&c.refs, refs, unordered))
+}
+
+fn r3(v: f64) -> f64 {
+    let r = (v * 1000.0).round() / 1000.0;
+    if r == 0.0 { 0.0 } else { r }
+}
+
+/// The constraints `tool` would add for `sel` (empty: it does not fit, or everything it would add
+/// is already there).
+pub fn constraints_for(doc: &SketchDoc, tool: CTool, sel: &[Sel]) -> Vec<SkConstraint> {
+    let p = picked(doc, sel);
+    let mut out: Vec<SkConstraint> = vec![];
+    let push = |out: &mut Vec<SkConstraint>, k: K, refs: &[&str]| {
+        if !has_constraint(doc, k, refs) && !out.iter().any(|c| c.kind == k && same_refs(&c.refs, refs, true)) {
+            out.push(constraint(k, refs));
+        }
+    };
+    match tool {
+        CTool::Coincident => {
+            if p.lines.is_empty() && p.rounds.is_empty() && p.points.len() >= 2 {
+                for q in &p.points[1..] {
+                    if *q != p.points[0] {
+                        push(&mut out, K::Coincident, &[&p.points[0], q]);
+                    }
+                }
+            } else if p.points.len() == 1 && p.lines.len() + p.rounds.len() == 1 {
+                let e = p.lines.first().or(p.rounds.first()).map(String::as_str).unwrap_or("");
+                // a point already at the end of that entity is coincident with it by construction
+                let own = entity_index(doc, e).map(|i| entity_points(&doc.entities[i]).contains(&p.points[0].as_str()));
+                if own != Some(true) {
+                    push(&mut out, K::On, &[&p.points[0], e]);
+                }
+            }
+        }
+        CTool::Horizontal | CTool::Vertical => {
+            if p.points.is_empty() && p.rounds.is_empty() {
+                let k = if tool == CTool::Horizontal { K::Horizontal } else { K::Vertical };
+                let other = if tool == CTool::Horizontal { K::Vertical } else { K::Horizontal };
+                for l in &p.lines {
+                    // horizontal and vertical on one line would collapse it
+                    if !has_constraint(doc, other, &[l]) {
+                        push(&mut out, k, &[l]);
+                    }
+                }
+            }
+        }
+        CTool::Parallel | CTool::Perpendicular => {
+            if p.points.is_empty() && p.rounds.is_empty() && p.lines.len() == 2 {
+                let k = if tool == CTool::Parallel { K::Parallel } else { K::Perpendicular };
+                let other = if tool == CTool::Parallel { K::Perpendicular } else { K::Parallel };
+                let refs = [p.lines[0].as_str(), p.lines[1].as_str()];
+                if !has_constraint(doc, other, &refs) {
+                    push(&mut out, k, &refs);
+                }
+            }
+        }
+        CTool::Tangent => {
+            if p.points.is_empty() && p.lines.len() == 1 && p.rounds.len() == 1 {
+                push(&mut out, K::Tangent, &[&p.lines[0], &p.rounds[0]]);
+            }
+        }
+        CTool::Equal => {
+            if p.points.is_empty() && p.rounds.is_empty() && p.lines.len() >= 2 {
+                for l in &p.lines[1..] {
+                    push(&mut out, K::Equal, &[&p.lines[0], l]);
+                }
+            }
+        }
+        CTool::Midpoint => {
+            if p.points.len() == 1 && p.lines.len() == 1 && p.rounds.is_empty() {
+                push(&mut out, K::Midpoint, &[&p.points[0], &p.lines[0]]);
+            }
+        }
+        CTool::Fix => {
+            // Points, plus the points of any selected geometry.
+            let mut pts = p.points.clone();
+            for n in p.lines.iter().chain(&p.rounds) {
+                if let Some(i) = entity_index(doc, n) {
+                    let e = &doc.entities[i];
+                    let ends: Vec<&str> = match &e.kind {
+                        E::Arc { center, .. } => vec![center.as_str()],
+                        _ => entity_points(e),
+                    };
+                    for q in ends {
+                        if !pts.iter().any(|x| x == q) {
+                            pts.push(q.to_string());
+                        }
+                    }
+                }
+            }
+            let pos = positions(doc);
+            for n in pts {
+                if has_constraint(doc, K::Fix, &[&n]) {
+                    continue;
+                }
+                if let Some(i) = point_index(doc, &n) {
+                    let mut c = constraint(K::Fix, &[&n]);
+                    c.expr = Some(format!("[{}, {}]", r3(pos[i][0]), r3(pos[i][1])));
+                    out.push(c);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Which constraint buttons fit `sel` (same order as `CTool::ALL`).
+pub fn applicable(doc: &SketchDoc, sel: &[Sel]) -> [bool; 9] {
+    let mut r = [false; 9];
+    for (i, t) in CTool::ALL.into_iter().enumerate() {
+        r[i] = !constraints_for(doc, t, sel).is_empty();
+    }
+    r
+}
+
+/// A solve that worked before `before` and fails now is a conflict the edit caused.
+fn broke(before: &pm_core::SketchSolved, after: &pm_core::SketchSolved) -> Option<String> {
+    if after.converged || !before.converged {
+        return None;
+    }
+    Some(if after.message.is_empty() { "the solver could not satisfy the constraints".to_string() } else { after.message.clone() })
+}
+
+/// Run `edit` on a copy, solve it, and keep it only when the sketch still solves. On success the
+/// solved positions become the guesses (so the written source shows where things are).
+pub fn try_edit(doc: &mut SketchDoc, edit: impl FnOnce(&mut SketchDoc) -> Result<(), String>) -> Result<(), String> {
+    let mut d = doc.clone();
+    if d.solved.points.len() != d.points.len() {
+        resolve(&mut d);
+    }
+    let before = d.solved.clone();
+    edit(&mut d)?;
+    resolve(&mut d);
+    if let Some(m) = broke(&before, &d.solved) {
+        return Err(m);
+    }
+    bake(&mut d);
+    resolve(&mut d);
+    *doc = d;
+    Ok(())
+}
+
+/// Add constraints (from `constraints_for`), refusing the edit if the sketch stops solving.
+pub fn apply_constraints(doc: &mut SketchDoc, new: Vec<SkConstraint>) -> Result<(), String> {
+    if new.is_empty() {
+        return Err("nothing to add".into());
+    }
+    try_edit(doc, |d| {
+        d.constraints.extend(new);
+        Ok(())
+    })
+}
+
+// ---- dimensions -------------------------------------------------------------------------------
+
+/// A dimension about to be created: what it measures and its current value.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DimPlan {
+    pub kind: K,
+    pub refs: Vec<String>,
+    /// The measured value in sketch units (degrees for angles).
+    pub value: f64,
+}
+
+/// Signed angle in degrees from line `l1`'s direction to `l2`'s, in (-180, 180].
+pub fn line_angle(doc: &SketchDoc, pos: &[V2], l1: &str, l2: &str) -> Option<f64> {
+    let dir = |n: &str| -> Option<V2> {
+        match &doc.entities[entity_index(doc, n)?].kind {
+            E::Line { a, b } => Some(sub(pos[point_index(doc, b)?], pos[point_index(doc, a)?])),
+            _ => None,
+        }
+    };
+    let (u, v) = (dir(l1)?, dir(l2)?);
+    if len(u) < 1e-12 || len(v) < 1e-12 {
+        return None;
+    }
+    Some((u[0] * v[1] - u[1] * v[0]).atan2(u[0] * v[0] + u[1] * v[1]).to_degrees())
+}
+
+/// The current value of a dimension kind on `refs`, measured from the solved positions.
+pub fn measure(doc: &SketchDoc, kind: K, refs: &[String]) -> Option<f64> {
+    let pos = positions(doc);
+    let rad = radii(doc);
+    let pt = |n: &str| point_index(doc, n).map(|i| pos[i]);
+    match kind {
+        K::Distance => Some(dist(pt(refs.first()?)?, pt(refs.get(1)?)?)),
+        K::Dx => Some((pt(refs.get(1)?)?[0] - pt(refs.first()?)?[0]).abs()),
+        K::Dy => Some((pt(refs.get(1)?)?[1] - pt(refs.first()?)?[1]).abs()),
+        K::Length => match &doc.entities[entity_index(doc, refs.first()?)?].kind {
+            E::Line { a, b } => Some(dist(pt(a)?, pt(b)?)),
+            _ => None,
+        },
+        K::Radius => {
+            let i = entity_index(doc, refs.first()?)?;
+            match &doc.entities[i].kind {
+                E::Circle { .. } => Some(rad[i]),
+                E::Arc { center, start, .. } => Some(dist(pt(center)?, pt(start)?)),
+                _ => None,
+            }
+        }
+        K::Angle => line_angle(doc, &pos, refs.first()?, refs.get(1)?),
+        _ => None,
+    }
+}
+
+/// What a finished set of picks dimensions: two points (distance), a line (length), an arc or
+/// circle (radius), two lines (angle, ordered so it measures 0..180). None when they do not fit.
+pub fn dimension_for(doc: &SketchDoc, picks: &[Sel]) -> Option<DimPlan> {
+    let p = picked(doc, picks);
+    let (kind, refs): (K, Vec<String>) = match (p.points.len(), p.lines.len(), p.rounds.len()) {
+        (2, 0, 0) if p.points[0] != p.points[1] => (K::Distance, p.points.clone()),
+        (0, 1, 0) => (K::Length, p.lines.clone()),
+        (0, 0, 1) => (K::Radius, p.rounds.clone()),
+        (0, 2, 0) if p.lines[0] != p.lines[1] => {
+            let pos = positions(doc);
+            let a = line_angle(doc, &pos, &p.lines[0], &p.lines[1])?;
+            if a < 0.0 { (K::Angle, vec![p.lines[1].clone(), p.lines[0].clone()]) } else { (K::Angle, p.lines.clone()) }
+        }
+        _ => return None,
+    };
+    let value = measure(doc, kind, &refs)?;
+    Some(DimPlan { kind, refs, value })
+}
+
+/// Round a measured value for the field's starting text.
+pub fn value_text(v: f64) -> String {
+    let t = format!("{:.3}", v);
+    let t = t.trim_end_matches('0').trim_end_matches('.');
+    if t == "-0" || t.is_empty() { "0".into() } else { t.to_string() }
+}
+
+/// Dimensions of length, distance and radius must be positive.
+pub fn check_dim_value(kind: K, v: f64) -> Result<(), String> {
+    if !v.is_finite() {
+        return Err("that is not a finite number".into());
+    }
+    if matches!(kind, K::Length | K::Distance | K::Radius) && v <= 0.0 {
+        return Err("must be greater than zero".into());
+    }
+    Ok(())
+}
+
+/// Index of the dimension of this kind on these names, if any.
+pub fn find_dimension(doc: &SketchDoc, kind: K, refs: &[String]) -> Option<usize> {
+    let r: Vec<&str> = refs.iter().map(String::as_str).collect();
+    doc.constraints.iter().position(|c| c.kind == kind && same_refs(&c.refs, &r, kind == K::Distance))
+}
+
+/// Add a dimension with expression `expr` (already checked, evaluating to `value`). A second
+/// dimension on the same thing replaces the first. Refused if the sketch stops solving.
+pub fn add_dimension(doc: &mut SketchDoc, plan: &DimPlan, expr: &str, value: f64) -> Result<(), String> {
+    check_dim_value(plan.kind, value)?;
+    let existing = find_dimension(doc, plan.kind, &plan.refs);
+    match existing {
+        Some(i) => set_dimension(doc, i, expr, value),
+        None => try_edit(doc, |d| {
+            d.constraints.push(SkConstraint {
+                kind: plan.kind,
+                refs: plan.refs.clone(),
+                expr: Some(expr.trim().to_string()),
+                value: Some(value),
+            });
+            Ok(())
+        }),
+    }
+}
+
+/// Change dimension `ci` to `expr` / `value`. Refused (doc untouched) if it is not a dimension,
+/// the value is unusable, or the sketch stops solving.
+pub fn set_dimension(doc: &mut SketchDoc, ci: usize, expr: &str, value: f64) -> Result<(), String> {
+    let kind = match doc.constraints.get(ci) {
+        Some(c) if c.kind.is_dimension() => c.kind,
+        _ => return Err("not a dimension".into()),
+    };
+    check_dim_value(kind, value)?;
+    try_edit(doc, |d| {
+        let c = &mut d.constraints[ci];
+        c.expr = Some(expr.trim().to_string());
+        c.value = Some(value);
+        Ok(())
+    })
 }

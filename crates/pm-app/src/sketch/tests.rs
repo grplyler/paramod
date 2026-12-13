@@ -1,6 +1,7 @@
 //! Pure tests for the sketch canvas: view mapping, hit testing, snapping, names and each tool's edits.
 use super::model::*;
 use super::tools::*;
+use super::overlay;
 use pm_core::{SkConstraintKind as K, SkEntityKind as E, SketchDoc};
 
 fn plate() -> SketchDoc {
@@ -311,4 +312,363 @@ fn sketch_tool_keys() {
     assert_eq!(Tool::from_key("p"), Some(Tool::Point));
     assert_eq!(Tool::from_key("esc"), None);
     assert_eq!(Tool::from_key("z"), None);
+}
+
+// ---- T25: constraints, dimensions, field, overlay ----------------------------------------------
+
+fn dimmed() -> SketchDoc {
+    super::demo::dimensioned_doc()
+}
+
+fn pt(n: &str) -> Sel {
+    Sel::Point(n.into())
+}
+fn en(n: &str) -> Sel {
+    Sel::Entity(n.into())
+}
+
+#[test]
+fn constraint_applicability_follows_the_selection() {
+    let d = plate();
+    let ok = |t: CTool, sel: &[Sel]| !constraints_for(&d, t, sel).is_empty();
+    // nothing selected: nothing fits
+    assert_eq!(applicable(&d, &[]), [false; 9]);
+    // one point: only Fix
+    let a = applicable(&d, &[pt("p6")]);
+    assert_eq!(a, [false, false, false, false, false, false, false, false, true]);
+    // two points: coincident, fix
+    assert!(ok(CTool::Coincident, &[pt("p5"), pt("p6")]));
+    assert!(ok(CTool::Fix, &[pt("p5"), pt("p6")]));
+    assert!(!ok(CTool::Midpoint, &[pt("p5"), pt("p6")]));
+    // a line: horizontal/vertical (l5 has neither), not l1 horizontal again
+    assert!(ok(CTool::Horizontal, &[en("l5")]));
+    assert!(ok(CTool::Vertical, &[en("l5")]));
+    assert!(!ok(CTool::Horizontal, &[en("l1")]), "already horizontal");
+    assert!(!ok(CTool::Vertical, &[en("l1")]), "would collapse the line");
+    // two lines
+    assert!(ok(CTool::Parallel, &[en("l1"), en("l5")]));
+    assert!(ok(CTool::Perpendicular, &[en("l1"), en("l5")]));
+    assert!(ok(CTool::Equal, &[en("l1"), en("l3")]));
+    assert!(!ok(CTool::Tangent, &[en("l1"), en("l5")]));
+    // line + circle: tangent
+    assert!(ok(CTool::Tangent, &[en("l1"), en("c1")]));
+    assert!(ok(CTool::Tangent, &[en("c1"), en("l1")]), "order of selection does not matter");
+    assert!(!ok(CTool::Parallel, &[en("l1"), en("c1")]));
+    // point + line: midpoint, and coincident means "on"
+    assert!(ok(CTool::Midpoint, &[pt("p5"), en("l1")]));
+    let on = constraints_for(&d, CTool::Coincident, &[pt("p5"), en("l1")]);
+    assert_eq!(on.len(), 1);
+    assert_eq!(on[0].kind, K::On);
+    // the line's own end point is already on it
+    assert!(!ok(CTool::Coincident, &[pt("p1"), en("l1")]));
+    // constraints in the selection are ignored
+    assert!(!ok(CTool::Horizontal, &[Sel::Constraint(0)]));
+}
+
+#[test]
+fn constraint_edits_land_in_the_doc_and_resolve() {
+    let mut d = plate();
+    let dof0 = d.solved.dof;
+    let new = constraints_for(&d, CTool::Horizontal, &[en("l5")]);
+    assert_eq!(new.len(), 1);
+    apply_constraints(&mut d, new).unwrap();
+    assert!(has(&d, K::Horizontal, &["l5"]));
+    assert!(d.solved.dof < dof0, "a constraint removes a degree of freedom");
+    // adding it again is not offered
+    assert!(constraints_for(&d, CTool::Horizontal, &[en("l5")]).is_empty());
+    // coincident chains from the first point
+    let c = constraints_for(&d, CTool::Coincident, &[pt("p5"), pt("p6"), pt("p7")]);
+    assert_eq!(c.len(), 2);
+    assert!(c.iter().all(|c| c.kind == K::Coincident && c.refs[0] == "p5"));
+    // equal on three lines: l1 = l3, l1 = l5
+    assert_eq!(constraints_for(&d, CTool::Equal, &[en("l1"), en("l3"), en("l5")]).len(), 2);
+    // fix writes the current position
+    let f = constraints_for(&d, CTool::Fix, &[pt("p2")]);
+    assert_eq!(f[0].expr.as_deref(), Some("[80, 0]"));
+    // fix on a line fixes both ends
+    assert_eq!(constraints_for(&d, CTool::Fix, &[en("l2")]).len(), 2);
+    // and it round-trips through the source text
+    let src = pm_lang::write_sketch("", &d).unwrap();
+    let back = pm_lang::sketches(&src).remove(0);
+    assert!(has(&back, K::Horizontal, &["l5"]));
+}
+
+#[test]
+fn tangent_midpoint_perpendicular_each_apply() {
+    let mut d = plate();
+    // make the circle tangent to the bottom edge: the circle moves, the sketch still solves
+    { let n = constraints_for(&d, CTool::Tangent, &[en("l1"), en("c1")]); apply_constraints(&mut d, n).unwrap(); }
+    assert!(has(&d, K::Tangent, &["l1", "c1"]));
+    assert!(d.solved.converged);
+    let mut d = plate();
+    { let n = constraints_for(&d, CTool::Midpoint, &[pt("p5"), en("l5")]); apply_constraints(&mut d, n).unwrap(); }
+    assert!(has(&d, K::Midpoint, &["p5", "l5"]));
+    let mut d = plate();
+    { let n = constraints_for(&d, CTool::Perpendicular, &[en("l5"), en("l2")]); apply_constraints(&mut d, n).unwrap(); }
+    assert!(has(&d, K::Perpendicular, &["l5", "l2"]));
+    assert!(d.solved.converged);
+    let mut d = plate();
+    { let n = constraints_for(&d, CTool::Coincident, &[pt("p5"), en("l5")]); apply_constraints(&mut d, n).unwrap(); }
+    assert!(has(&d, K::On, &["p5", "l5"]));
+}
+
+#[test]
+fn dimensions_pick_the_right_kind_and_measure() {
+    let d = dimmed();
+    let p = dimension_for(&d, &[en("l4")]).unwrap();
+    assert_eq!((p.kind, p.refs.clone()), (K::Length, vec!["l4".to_string()]));
+    assert!((p.value - 50.0).abs() < 1e-6);
+    let p = dimension_for(&d, &[pt("p1"), pt("p3")]).unwrap();
+    assert_eq!(p.kind, K::Distance);
+    assert!((p.value - (80f64.hypot(50.0))).abs() < 1e-6);
+    let p = dimension_for(&d, &[en("c1")]).unwrap();
+    assert_eq!(p.kind, K::Radius);
+    assert!((p.value - 10.0).abs() < 1e-6);
+    // two lines: angle, ordered so it is positive
+    let p = dimension_for(&d, &[en("l1"), en("l2")]).unwrap();
+    assert_eq!(p.kind, K::Angle);
+    assert!((p.value - 90.0).abs() < 1e-6);
+    let q = dimension_for(&d, &[en("l2"), en("l1")]).unwrap();
+    assert!(q.value > 0.0 && (q.value - 90.0).abs() < 1e-6, "{q:?}");
+    assert_eq!(q.refs, vec!["l1", "l2"], "swapped so the angle is positive");
+    // things that do not make a dimension
+    assert!(dimension_for(&d, &[pt("p1")]).is_none());
+    assert!(dimension_for(&d, &[pt("p1"), en("l1")]).is_none());
+    assert!(dimension_for(&d, &[en("l1"), en("c1")]).is_none());
+    assert!(dimension_for(&d, &[pt("p1"), pt("p1")]).is_none());
+}
+
+#[test]
+fn dimension_edits_add_replace_and_refuse() {
+    let mut d = plate();
+    let plan = dimension_for(&d, &[en("l1")]).unwrap();
+    // a param expression is kept as source, the value drives the solve
+    add_dimension(&mut d, &plan, "width / 2", 40.0).unwrap();
+    let c = d.constraints.last().unwrap();
+    assert_eq!((c.kind, c.expr.as_deref(), c.value), (K::Length, Some("width / 2"), Some(40.0)));
+    assert!((d.solved.points[1][0] - d.solved.points[0][0] - 40.0).abs() < 1e-6, "p2 moved to 40");
+    let n = d.constraints.len();
+    // a second dimension on the same line replaces it
+    add_dimension(&mut d, &plan, "30", 30.0).unwrap();
+    assert_eq!(d.constraints.len(), n);
+    assert_eq!(d.constraints.last().unwrap().expr.as_deref(), Some("30"));
+    // editing in place
+    let ci = d.constraints.len() - 1;
+    set_dimension(&mut d, ci, "w2", 25.0).unwrap();
+    assert_eq!(d.constraints[ci].expr.as_deref(), Some("w2"));
+    assert_eq!(d.constraints[ci].value, Some(25.0));
+    // non-positive lengths and non-dimensions are refused, doc untouched
+    let before = d.clone();
+    assert!(set_dimension(&mut d, ci, "-5", -5.0).is_err());
+    assert!(set_dimension(&mut d, 0, "5", 5.0).is_err());
+    assert_eq!(d, before);
+    // survives the source round trip with its expression
+    let src = pm_lang::write_sketch("param w2 = 25\n", &d).unwrap();
+    let back = pm_lang::sketches(&src).remove(0);
+    assert!(back.constraints.iter().any(|c| c.kind == K::Length && c.expr.as_deref() == Some("w2") && c.value == Some(25.0)));
+}
+
+#[test]
+fn a_dimension_that_conflicts_is_refused_with_the_solver_message() {
+    let mut d = dimmed();
+    let before = d.clone();
+    let plan = dimension_for(&d, &[pt("p1"), pt("p2")]).unwrap();
+    let err = add_dimension(&mut d, &plan, "30", 30.0).unwrap_err();
+    assert!(err.contains("conflict"), "{err}");
+    assert_eq!(d, before, "the doc is left as it was");
+}
+
+#[test]
+fn deleting_a_constraint_or_dimension() {
+    let mut d = dimmed();
+    let n = d.constraints.len();
+    let ci = d.constraints.iter().position(|c| c.kind == K::Radius).unwrap();
+    assert!(delete(&mut d, &[Sel::Constraint(ci)]));
+    assert_eq!(d.constraints.len(), n - 1);
+    assert!(!d.constraints.iter().any(|c| c.kind == K::Radius));
+    assert_eq!(d.points.len(), 7, "geometry stays");
+    let ci = d.constraints.iter().position(|c| c.kind == K::Horizontal).unwrap();
+    assert!(delete(&mut d, &[Sel::Constraint(ci)]));
+    assert_eq!(d.constraints.len(), n - 2);
+}
+
+#[test]
+fn dimension_tool_click_sequences() {
+    let d = dimmed();
+    let mut t = Tools::default();
+    t.set(Tool::Dimension);
+    // circle: radius straight away
+    assert!(matches!(t.dim_click(&d, Some(en("c1"))), DimClick::Ready(p) if p.kind == K::Radius));
+    // two points
+    assert_eq!(t.dim_click(&d, Some(pt("p1"))), DimClick::Picked);
+    assert!(matches!(t.dim_click(&d, Some(pt("p1"))), DimClick::Note(_)), "same point twice");
+    assert!(matches!(t.dim_click(&d, Some(pt("p3"))), DimClick::Ready(p) if p.kind == K::Distance));
+    // a line, then the same line: length
+    assert_eq!(t.dim_click(&d, Some(en("l1"))), DimClick::Picked);
+    assert!(matches!(t.dim_click(&d, Some(en("l1"))), DimClick::Ready(p) if p.kind == K::Length));
+    // a line, then empty space: length; a line then another: angle
+    assert_eq!(t.dim_click(&d, Some(en("l1"))), DimClick::Picked);
+    assert!(matches!(t.dim_click(&d, None), DimClick::Ready(p) if p.kind == K::Length));
+    assert_eq!(t.dim_click(&d, Some(en("l1"))), DimClick::Picked);
+    assert!(matches!(t.dim_click(&d, Some(en("l2"))), DimClick::Ready(p) if p.kind == K::Angle));
+    // Enter after a line picks its length
+    assert_eq!(t.dim_click(&d, Some(en("l3"))), DimClick::Picked);
+    assert!(matches!(t.dim_confirm(&d), Some(p) if p.kind == K::Length && p.refs == ["l3"]));
+    assert_eq!(t.pending, Pending::None);
+    // Esc drops the pick
+    assert_eq!(t.dim_click(&d, Some(pt("p1"))), DimClick::Picked);
+    assert!(t.escape());
+    assert_eq!(t.pending, Pending::None);
+    // keys
+    assert_eq!(Tool::from_key("d"), Some(Tool::Dimension));
+}
+
+#[test]
+fn expression_checking_uses_the_language() {
+    use super::expr::*;
+    let ps = vec![("width".to_string(), 60.0), ("n".to_string(), 3.0)];
+    assert_eq!(validate("40", &ps), Ok(40.0));
+    assert_eq!(validate(" width / 2 ", &ps), Ok(30.0));
+    assert_eq!(validate("width * n - 10", &ps), Ok(170.0));
+    assert!((validate("sqrt(n)", &ps).unwrap() - 3f64.sqrt()).abs() < 1e-12);
+    // the engine's own messages come back
+    assert!(validate("nope * 2", &ps).unwrap_err().contains("undefined name `nope`"));
+    assert!(validate("width +", &ps).unwrap_err().contains("expected an expression"));
+    assert!(validate("(1", &ps).unwrap_err().contains("expected `)`"));
+    assert!(validate("1 / 0", &ps).unwrap_err().contains("division by zero"));
+    assert!(validate("", &ps).is_err());
+    assert!(validate("\"text\"", &ps).is_err());
+    assert!(validate("1\nlet x = 2", &ps).is_err());
+}
+
+#[test]
+fn field_editing_and_completion() {
+    use super::expr::*;
+    let mut f = Field::new("wid");
+    assert_eq!(f.cursor, 3);
+    f.insert("th");
+    assert_eq!(f.text, "width");
+    f.left();
+    f.left();
+    f.backspace();
+    assert_eq!((f.text.as_str(), f.cursor), ("with", 2));
+    f.delete();
+    assert_eq!(f.text, "wih");
+    f.home();
+    assert!(f.key("x", Some("x")));
+    assert_eq!(f.text, "xwih");
+    assert!(!f.key("enter", Some("\n")), "Enter is the caller's");
+    assert!(!f.key("tab", None));
+    // typed text never carries control characters
+    let mut g = Field::new("");
+    g.insert("a\nb");
+    assert_eq!(g.text, "ab");
+    // completion works on the word before the cursor, not the whole text
+    let params: Vec<String> = ["width", "wall", "depth", "width2"].iter().map(|s| s.to_string()).collect();
+    assert_eq!(completions("2 * wi", &params), vec!["width", "width2"]);
+    assert_eq!(completions("w", &params), vec!["wall", "width", "width2"]);
+    assert!(completions("2 * ", &params).is_empty());
+    assert!(completions("3x", &params).is_empty(), "a word does not start with a digit");
+    assert!(completions("depth", &params).is_empty(), "already typed in full");
+    let mut h = Field::new("2 * wi + 1");
+    for _ in 0..4 {
+        h.left();
+    }
+    h.complete("width");
+    assert_eq!(h.text, "2 * width + 1");
+    assert_eq!(h.cursor, "2 * width".len());
+    assert_eq!(dim_label(Some("40"), Some(40.0), false), "40");
+    assert_eq!(dim_label(Some("width / 2"), Some(30.0), false), "width / 2 = 30");
+    assert_eq!(dim_label(Some("45"), Some(45.0), true), "45\u{b0}");
+}
+
+fn all_rects(items: &[overlay::Item]) -> Vec<overlay::Rect> {
+    items.iter().map(|i| i.rect).collect()
+}
+
+fn full_doc() -> SketchDoc {
+    // plate with every kind of constraint and dimension on it
+    let mut d = dimmed();
+    { let n = constraints_for(&d, CTool::Equal, &[en("l1"), en("l3")]); apply_constraints(&mut d, n).unwrap(); }
+    { let n = constraints_for(&d, CTool::Midpoint, &[pt("p5"), en("l5")]); apply_constraints(&mut d, n).unwrap(); }
+    { let n = constraints_for(&d, CTool::Perpendicular, &[en("l1"), en("l2")]); apply_constraints(&mut d, n).unwrap(); }
+    for (picks, e, v) in [
+        (vec![pt("p1"), pt("p3")], "100", 100.0),
+        (vec![en("l5")], "90", 90.0),
+    ] {
+        let plan = dimension_for(&d, &picks).unwrap();
+        let _ = add_dimension(&mut d, &plan, e, v);
+    }
+    d
+}
+
+#[test]
+fn dimension_text_sits_clear_of_the_geometry_and_of_each_other() {
+    for doc in [dimmed(), full_doc()] {
+        for scale in [2.0, 4.0, 8.0] {
+            let mut view = View2 { size: [900.0, 650.0], ..View2::default() };
+            view.fit(bbox(&doc));
+            view.scale = view.scale.min(scale * 2.0).max(scale);
+            let items = overlay::layout(&doc, &view);
+            assert!(!items.is_empty());
+            let geom = overlay::geometry(&doc, &view);
+            let rects = all_rects(&items);
+            for (i, it) in items.iter().enumerate() {
+                if it.dim {
+                    for g in &geom {
+                        assert!(!it.rect.hits_poly(g), "dimension text {:?} sits on geometry at scale {scale}", it.text);
+                    }
+                }
+                for (j, r) in rects.iter().enumerate() {
+                    if i != j {
+                        assert!(!it.rect.overlaps(r), "{:?} overlaps {:?} at scale {scale}", it.text, items[j].text);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn every_dimension_and_constraint_gets_a_graphic_that_can_be_hit() {
+    let doc = full_doc();
+    let mut view = View2 { size: [900.0, 650.0], ..View2::default() };
+    view.fit(bbox(&doc));
+    let items = overlay::layout(&doc, &view);
+    for (ci, c) in doc.constraints.iter().enumerate() {
+        if matches!(c.kind, K::Fix) {
+            continue;
+        }
+        let it = items.iter().find(|i| i.ci == ci);
+        let it = it.unwrap_or_else(|| panic!("no graphic for {c:?}"));
+        assert_eq!(it.dim, c.kind.is_dimension());
+        assert_eq!(overlay::hit_item(&items, it.rect.center()), Some(ci));
+        if it.dim {
+            assert!(it.lines.len() >= 2, "witness/dimension lines for {c:?}");
+        }
+    }
+    // far from everything
+    assert_eq!(overlay::hit_item(&items, [-500.0, -500.0]), None);
+    // dimensions show their expression and value
+    let texts: Vec<&str> = items.iter().filter(|i| i.dim).map(|i| i.text.as_str()).collect();
+    assert!(texts.contains(&"width = 80"), "{texts:?}");
+    assert!(texts.iter().any(|t| t.starts_with("R hole_d / 2")), "{texts:?}");
+}
+
+#[test]
+fn two_dimensions_on_one_edge_do_not_stack() {
+    // distance p1-p2 next to length l1 would sit on the same spot; Distance is refused as a
+    // conflict, so use a Dx on the same pair (read from source)
+    let src = "param width = 80\nlet s = sketch {\n point a = [0, 0]\n point b = [80, 0]\n point c = [80, 40]\n line ab = a b\n line bc = b c\n fix a\n horizontal ab\n vertical bc\n length ab = width\n dx a b = width\n length bc = 40\n}\n";
+    let d = pm_lang::sketches(src).remove(0);
+    let mut view = View2 { size: [800.0, 600.0], ..View2::default() };
+    view.fit(bbox(&d));
+    let items = overlay::layout(&d, &view);
+    let dims: Vec<_> = items.iter().filter(|i| i.dim).collect();
+    assert_eq!(dims.len(), 3);
+    for a in 0..dims.len() {
+        for b in a + 1..dims.len() {
+            assert!(!dims[a].rect.overlaps(&dims[b].rect));
+        }
+    }
 }

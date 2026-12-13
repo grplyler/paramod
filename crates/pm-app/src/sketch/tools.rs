@@ -10,10 +10,12 @@ pub enum Tool {
     Circle,
     Arc,
     Point,
+    Dimension,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 6] = [Tool::Select, Tool::Line, Tool::Rect, Tool::Circle, Tool::Arc, Tool::Point];
+    pub const ALL: [Tool; 7] =
+        [Tool::Select, Tool::Line, Tool::Rect, Tool::Circle, Tool::Arc, Tool::Point, Tool::Dimension];
     pub fn label(self) -> &'static str {
         match self {
             Tool::Select => "Select",
@@ -22,6 +24,7 @@ impl Tool {
             Tool::Circle => "Circle",
             Tool::Arc => "Arc",
             Tool::Point => "Point",
+            Tool::Dimension => "Dimension",
         }
     }
     pub fn key(self) -> &'static str {
@@ -32,6 +35,7 @@ impl Tool {
             Tool::Circle => "c",
             Tool::Arc => "a",
             Tool::Point => "p",
+            Tool::Dimension => "d",
         }
     }
     pub fn from_key(k: &str) -> Option<Tool> {
@@ -50,6 +54,11 @@ impl Tool {
             (Tool::Arc, Pending::Arc { start: None, .. }) => "Click the start point",
             (Tool::Arc, _) => "Click the end point (counter-clockwise)",
             (Tool::Point, _) => "Click to place a point",
+            (Tool::Dimension, Pending::Dim { picks }) => match picks.first() {
+                Some(Sel::Point(_)) => "Click the second point",
+                _ => "Click the line again for its length, or another line for the angle",
+            },
+            (Tool::Dimension, _) => "Click a line, a circle or arc, or a first point",
         }
     }
 }
@@ -64,6 +73,8 @@ pub enum Pending {
     Rect { c1: Snap },
     Circle { center: Snap },
     Arc { center: Snap, start: Option<Snap> },
+    /// Dimension tool: the things picked so far (a point, or a line).
+    Dim { picks: Vec<Sel> },
 }
 
 #[derive(Clone, Debug)]
@@ -115,7 +126,7 @@ impl Tools {
     /// A click at snapped position `s`. Returns true when the doc was edited (commit).
     pub fn click(&mut self, doc: &mut SketchDoc, s: Snap) -> bool {
         match (self.tool, std::mem::replace(&mut self.pending, Pending::None)) {
-            (Tool::Select, _) => false,
+            (Tool::Select | Tool::Dimension, _) => false,
             (Tool::Point, _) => {
                 if matches!(s.kind, SnapKind::Point(_)) {
                     return false;
@@ -204,4 +215,74 @@ impl Tools {
             }
         }
     }
+
+    /// A click with the Dimension tool on `what` (the geometry under the cursor, if any).
+    pub fn dim_click(&mut self, doc: &SketchDoc, what: Option<Sel>) -> DimClick {
+        let picks = match std::mem::replace(&mut self.pending, Pending::None) {
+            Pending::Dim { picks } => picks,
+            _ => vec![],
+        };
+        let kind_of = |s: &Sel| match s {
+            Sel::Point(_) => 'p',
+            Sel::Entity(n) => match entity_index(doc, n).map(|i| &doc.entities[i].kind) {
+                Some(pm_core::SkEntityKind::Line { .. }) => 'l',
+                _ => 'r',
+            },
+            Sel::Constraint(_) => '?',
+        };
+        let ready = |picks: &[Sel]| match dimension_for(doc, picks) {
+            Some(plan) => DimClick::Ready(plan),
+            None => DimClick::Note("Cannot dimension that".into()),
+        };
+        match (picks.first().map(kind_of), what) {
+            (None, Some(w)) => match kind_of(&w) {
+                'p' | 'l' => {
+                    self.pending = Pending::Dim { picks: vec![w] };
+                    DimClick::Picked
+                }
+                'r' => ready(&[w]),
+                _ => DimClick::Note("Click a line, a circle or arc, or a point".into()),
+            },
+            (None, None) => DimClick::Note("Click a line, a circle or arc, or a point".into()),
+            // a point wants a second point
+            (Some('p'), Some(w)) if kind_of(&w) == 'p' && w != picks[0] => ready(&[picks[0].clone(), w]),
+            (Some('p'), _) => {
+                self.pending = Pending::Dim { picks };
+                DimClick::Note("Click a second point (Esc to start over)".into())
+            }
+            // a line: the same line again or empty space is its length, another line the angle
+            (Some('l'), w) => match w {
+                Some(x) if kind_of(&x) == 'l' && x != picks[0] => ready(&[picks[0].clone(), x]),
+                Some(x) if kind_of(&x) != 'l' => {
+                    self.pending = Pending::Dim { picks };
+                    DimClick::Note("Click the line again for its length, or another line for the angle".into())
+                }
+                _ => ready(&picks[..1]),
+            },
+            _ => DimClick::Note("Cannot dimension that".into()),
+        }
+    }
+
+    /// Enter with a line picked: dimension its length.
+    pub fn dim_confirm(&mut self, doc: &SketchDoc) -> Option<DimPlan> {
+        if let Pending::Dim { picks } = &self.pending {
+            let plan = dimension_for(doc, picks);
+            if plan.is_some() {
+                self.pending = Pending::None;
+            }
+            return plan;
+        }
+        None
+    }
+}
+
+/// What a Dimension-tool click did.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DimClick {
+    /// Remembered a pick; waiting for more.
+    Picked,
+    /// Enough was picked: open the value field for this dimension.
+    Ready(DimPlan),
+    /// Nothing happened; say why.
+    Note(String),
 }

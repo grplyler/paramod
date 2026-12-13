@@ -4,7 +4,9 @@
 //! `tools` (tool state machines); this file is the gpui view and painting.
 #![allow(dead_code)]
 pub mod demo;
+pub mod expr;
 pub mod model;
+pub mod overlay;
 mod paint;
 #[cfg(test)]
 mod tests;
@@ -15,11 +17,12 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels, ScrollDelta, ScrollEvent, SharedString, Window, canvas, div,
     prelude::*, px, rgba,
 };
-use model::{Sel, Snap, SnapKind, V2, View2};
+use expr::Field;
+use model::{CTool, DimPlan, Sel, Snap, SnapKind, V2, View2};
 use pm_core::SketchDoc;
 use std::cell::Cell;
 use std::rc::Rc;
-use tools::{Pending, Tool, Tools};
+use tools::{DimClick, Pending, Tool, Tools};
 
 use crate::theme::Theme;
 
@@ -44,10 +47,32 @@ enum Drag {
     Box { start: V2, cur: V2, shift: bool },
 }
 
+/// What the open dimension field will edit.
+#[derive(Clone, Debug)]
+enum DimTarget {
+    New(DimPlan),
+    Existing(usize),
+}
+
+/// The inline expression field for a dimension.
+struct DimEdit {
+    target: DimTarget,
+    field: Field,
+    /// Highlighted completion.
+    choice: usize,
+    /// Why the last Enter was refused (the engine's or solver's message).
+    error: Option<String>,
+    /// Screen position of the dimension's text (canvas pixels).
+    anchor: V2,
+}
+
 pub struct SketchEditor {
     doc: SketchDoc,
     /// Param names offered when typing a dimension expression.
     params: Vec<String>,
+    /// Param values, so a typed expression can be evaluated (see `set_param_values`).
+    param_values: Vec<(String, f64)>,
+    edit: Option<DimEdit>,
     tools: Tools,
     sel: Vec<Sel>,
     hover: Option<Sel>,
@@ -76,6 +101,8 @@ impl SketchEditor {
         Self {
             doc: SketchDoc::default(),
             params: vec![],
+            param_values: vec![],
+            edit: None,
             tools: Tools::default(),
             sel: vec![],
             hover: None,
@@ -103,6 +130,7 @@ impl SketchEditor {
             self.sel.retain(|s| match s {
                 Sel::Point(n) => model::point_index(&doc, n).is_some(),
                 Sel::Entity(n) => model::entity_index(&doc, n).is_some(),
+                Sel::Constraint(i) => *i < doc.constraints.len(),
             });
             if let Pending::Line { last, start, .. } = &self.tools.pending {
                 if model::point_index(&doc, last).is_none() || model::point_index(&doc, start).is_none() {
@@ -119,6 +147,13 @@ impl SketchEditor {
     }
     pub fn set_params(&mut self, params: Vec<String>, cx: &mut Context<Self>) {
         self.params = params;
+        cx.notify();
+    }
+    /// Param names and current values: names feed completion, values let a typed expression be
+    /// checked and evaluated by the language before it is accepted. Call after every rebuild.
+    pub fn set_param_values(&mut self, values: Vec<(String, f64)>, cx: &mut Context<Self>) {
+        self.params = values.iter().map(|(n, _)| n.clone()).collect();
+        self.param_values = values;
         cx.notify();
     }
     pub fn doc(&self) -> &SketchDoc {
@@ -159,9 +194,13 @@ impl SketchEditor {
 
     fn update_hover(&mut self, s: V2) {
         let w = self.view.to_world(s);
-        if self.tools.tool == Tool::Select {
+        if self.tools.tool == Tool::Select || self.tools.tool == Tool::Dimension {
             self.snap = None;
-            self.hover = model::hit(&self.doc, w, self.tol());
+            let over = if self.tools.tool == Tool::Select { self.overlay_hit(s) } else { None };
+            self.hover = match over {
+                Some(ci) => Some(Sel::Constraint(ci)),
+                None => model::hit(&self.doc, w, self.tol()),
+            };
         } else {
             let from = if self.tools.infers_hv() { self.tools.anchor(&self.doc) } else { None };
             let sn = model::snap(&self.doc, w, from, self.tol(), &[]);
@@ -186,6 +225,139 @@ impl SketchEditor {
         }
     }
 
+    /// The constraint glyph or dimension under canvas pixel `s`.
+    fn overlay_hit(&self, s: V2) -> Option<usize> {
+        overlay::hit_item(&overlay::layout(&self.doc, &self.view), s)
+    }
+
+    fn apply_ctool(&mut self, t: CTool, cx: &mut Context<Self>) {
+        let new = model::constraints_for(&self.doc, t, &self.sel);
+        if new.is_empty() {
+            self.note = Some(format!("{} needs {} selected", t.label(), t.needs()));
+            cx.notify();
+            return;
+        }
+        match model::apply_constraints(&mut self.doc, new) {
+            Ok(()) => {
+                self.sel.clear();
+                self.note = None;
+                self.commit(cx);
+            }
+            Err(m) => {
+                self.note = Some(format!("Not added: {m}"));
+                cx.notify();
+            }
+        }
+    }
+
+    // ---- dimension field ------------------------------------------------------------------------
+
+    /// Params as the language will see them: known values, plus any name only listed (as 1).
+    fn eval_params(&self) -> Vec<(String, f64)> {
+        let mut v = self.param_values.clone();
+        for n in &self.params {
+            if !v.iter().any(|(m, _)| m == n) {
+                v.push((n.clone(), 1.0));
+            }
+        }
+        v
+    }
+
+    /// The doc with the dimension being created drawn in (for the live preview).
+    fn preview_doc(&self) -> SketchDoc {
+        let mut d = self.doc.clone();
+        if let Some(DimEdit { target: DimTarget::New(plan), field, .. }) = &self.edit {
+            d.constraints.push(pm_core::SkConstraint {
+                kind: plan.kind,
+                refs: plan.refs.clone(),
+                expr: Some(field.text.clone()),
+                value: expr::validate(&field.text, &self.eval_params()).ok().or(Some(plan.value)),
+            });
+        }
+        d
+    }
+
+    fn open_edit(&mut self, target: DimTarget, cx: &mut Context<Self>) {
+        let (text, ci) = match &target {
+            DimTarget::New(plan) => (model::value_text(plan.value), self.doc.constraints.len()),
+            DimTarget::Existing(ci) => {
+                let c = &self.doc.constraints[*ci];
+                let t = c.expr.clone().or_else(|| c.value.map(model::value_text)).unwrap_or_default();
+                (t, *ci)
+            }
+        };
+        self.edit = Some(DimEdit { target, field: Field::new(&text), choice: 0, error: None, anchor: [0.0, 0.0] });
+        let d = self.preview_doc();
+        let items = overlay::layout(&d, &self.view);
+        if let (Some(it), Some(e)) = (items.iter().find(|i| i.ci == ci && i.dim), self.edit.as_mut()) {
+            e.anchor = it.rect.center();
+        }
+        self.tools.pending = Pending::None;
+        self.note = None;
+        cx.notify();
+    }
+
+    fn cancel_edit(&mut self, cx: &mut Context<Self>) {
+        if self.edit.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn submit_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(ed) = self.edit.as_ref() else { return };
+        let value = match expr::validate(&ed.field.text, &self.eval_params()) {
+            Ok(v) => v,
+            Err(m) => {
+                self.edit.as_mut().map(|e| e.error = Some(m));
+                cx.notify();
+                return;
+            }
+        };
+        let text = ed.field.text.trim().to_string();
+        let mut d = self.doc.clone();
+        let r = match &ed.target {
+            DimTarget::New(plan) => model::add_dimension(&mut d, plan, &text, value),
+            DimTarget::Existing(ci) => model::set_dimension(&mut d, *ci, &text, value),
+        };
+        match r {
+            Ok(()) => {
+                self.doc = d;
+                self.edit = None;
+                self.sel.clear();
+                self.commit(cx);
+            }
+            Err(m) => {
+                self.edit.as_mut().map(|e| e.error = Some(m));
+                cx.notify();
+            }
+        }
+    }
+
+    fn edit_key(&mut self, key: &str, typed: Option<&str>, cx: &mut Context<Self>) {
+        let params = self.params.clone();
+        let Some(ed) = self.edit.as_mut() else { return };
+        let comps = expr::completions(ed.field.before_cursor(), &params);
+        match key {
+            "enter" => return self.submit_edit(cx),
+            "escape" => return self.cancel_edit(cx),
+            "tab" => {
+                if let Some(c) = comps.get(ed.choice.min(comps.len().saturating_sub(1))) {
+                    ed.field.complete(c);
+                    ed.choice = 0;
+                }
+            }
+            "down" => ed.choice = (ed.choice + 1) % comps.len().max(1),
+            "up" => ed.choice = (ed.choice + comps.len().max(1) - 1) % comps.len().max(1),
+            _ => {
+                if ed.field.key(key, typed) {
+                    ed.choice = 0;
+                    ed.error = None;
+                }
+            }
+        }
+        cx.notify();
+    }
+
     fn toggle_construction(&mut self, cx: &mut Context<Self>) {
         if model::toggle_construction(&mut self.doc, &self.sel) {
             self.commit(cx);
@@ -202,11 +374,24 @@ impl SketchEditor {
         let s = self.local(e.position);
         self.cursor = Some(s);
         self.note = None;
+        // a click on the canvas leaves the dimension field (Enter accepts, Esc cancels)
+        self.cancel_edit(cx);
         if e.button != MouseButton::Left {
             self.drag = Some(Drag::Pan { last: s });
             return;
         }
         let w = self.view.to_world(s);
+        if self.tools.tool == Tool::Dimension {
+            let what = model::hit(&self.doc, w, self.tol());
+            match self.tools.dim_click(&self.doc, what) {
+                DimClick::Picked => {}
+                DimClick::Ready(plan) => self.open_edit(DimTarget::New(plan), cx),
+                DimClick::Note(n) => self.note = Some(n),
+            }
+            self.update_hover(s);
+            cx.notify();
+            return;
+        }
         if self.tools.tool != Tool::Select {
             self.update_hover(s);
             let sn = self.snap.clone().unwrap_or(Snap { pos: w, kind: SnapKind::None });
@@ -218,6 +403,26 @@ impl SketchEditor {
             return;
         }
         let shift = e.modifiers.shift;
+        if let Some(ci) = self.overlay_hit(s) {
+            let me = Sel::Constraint(ci);
+            if e.click_count >= 2 && self.doc.constraints[ci].kind.is_dimension() {
+                self.sel = vec![me];
+                self.open_edit(DimTarget::Existing(ci), cx);
+                return;
+            }
+            if shift {
+                match self.sel.iter().position(|x| *x == me) {
+                    Some(i) => {
+                        self.sel.remove(i);
+                    }
+                    None => self.sel.push(me),
+                }
+            } else {
+                self.sel = vec![me];
+            }
+            cx.notify();
+            return;
+        }
         match model::hit(&self.doc, w, self.tol()) {
             Some(what) => {
                 let pos = model::positions(&self.doc);
@@ -333,6 +538,19 @@ impl SketchEditor {
             return;
         }
         let key = e.keystroke.key.as_str();
+        if self.edit.is_some() {
+            let typed = e.keystroke.key_char.as_deref();
+            self.edit_key(key, typed, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if key == "enter" && self.tools.tool == Tool::Dimension {
+            if let Some(plan) = self.tools.dim_confirm(&self.doc) {
+                self.open_edit(DimTarget::New(plan), cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
         match key {
             "escape" => {
                 self.tools.escape();
@@ -364,7 +582,9 @@ impl SketchEditor {
             .flex()
             .items_center()
             .h(px(22.))
-            .px(px(8.))
+            .px(px(6.))
+            .flex_none()
+            .whitespace_nowrap()
             .rounded(px(3.))
             .text_size(px(12.))
             .cursor_pointer()
@@ -400,9 +620,13 @@ impl SketchEditor {
             )
             .child(Self::button("sk-delete", "Delete", false).on_click(cx.listener(|v, _, _, cx| v.delete_selection(cx))))
             .child(Self::button("sk-fit", "Fit F", false).on_click(cx.listener(|v, _, _, cx| v.fit(cx))))
-            .child(div().flex_1())
+            .child(div().flex_1().min_w(px(0.)))
             .child(
                 div()
+                    .flex_shrink(1.)
+                    .min_w(px(0.))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
                     .text_size(px(12.))
                     .text_color(Theme::text_faint())
                     .mr(px(8.))
@@ -412,6 +636,8 @@ impl SketchEditor {
                 div()
                     .id("sk-finish")
                     .flex()
+                    .flex_none()
+                    .whitespace_nowrap()
                     .items_center()
                     .h(px(22.))
                     .px(px(10.))
@@ -424,6 +650,125 @@ impl SketchEditor {
                     .child("Finish sketch")
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(SketchEvent::Finished))),
             )
+    }
+
+    /// Second bar: constraint buttons, enabled by what is selected.
+    fn constraint_bar(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let ok = if self.tools.tool == Tool::Select { model::applicable(&self.doc, &self.sel) } else { [false; 9] };
+        let mut bar = div()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .px(px(6.))
+            .h(px(28.))
+            .flex_none()
+            .bg(Theme::bar())
+            .border_b_1()
+            .border_color(Theme::border())
+            .child(div().text_size(px(11.)).text_color(Theme::text_faint()).mr(px(6.)).child("Constrain"));
+        for (i, t) in CTool::ALL.into_iter().enumerate() {
+            bar = bar.child(if ok[i] {
+                Self::button(format!("sk-con-{}", t.label()), t.label(), false)
+                    .on_click(cx.listener(move |v, _, _, cx| v.apply_ctool(t, cx)))
+            } else {
+                div()
+                    .id(SharedString::from(format!("sk-con-{}", t.label())))
+                    .flex()
+                    .items_center()
+                    .h(px(22.))
+                    .px(px(8.))
+                    .text_size(px(12.))
+                    .text_color(Theme::text_faint())
+                    .opacity(0.55)
+                    .child(t.label())
+            });
+        }
+        bar
+    }
+
+    /// The inline expression field, with live check and param completion.
+    fn dim_field(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let ed = self.edit.as_ref()?;
+        let params = self.eval_params();
+        let checked = expr::validate(&ed.field.text, &params);
+        let comps = expr::completions(ed.field.before_cursor(), &self.params);
+        let (before, after) = {
+            let t = &ed.field.text;
+            let at = t.char_indices().nth(ed.field.cursor).map_or(t.len(), |(i, _)| i);
+            (t[..at].to_string(), t[at..].to_string())
+        };
+        let w = 190.0;
+        let ci = match &ed.target {
+            DimTarget::New(_) => self.doc.constraints.len(),
+            DimTarget::Existing(ci) => *ci,
+        };
+        let items = overlay::layout(&self.preview_doc(), &self.view);
+        let anchor = items.iter().find(|i| i.ci == ci && i.dim).map_or(ed.anchor, |i| [i.rect.center()[0], i.rect.y1]);
+        let area = self.area.get();
+        let maxx = (area.size.width.as_f32() as f64 - w - 6.0).max(6.0);
+        let left = (anchor[0] - w / 2.0).clamp(6.0, maxx);
+        let top = (anchor[1] + 4.0).clamp(4.0, (area.size.height.as_f32() as f64 - 120.0).max(4.0));
+        let (msg, colour) = match (&ed.error, &checked) {
+            (Some(m), _) => (m.clone(), Theme::error()),
+            (None, Err(m)) => (m.clone(), Theme::error()),
+            (None, Ok(v)) => (format!("= {}", model::value_text(*v)), Theme::text_muted()),
+        };
+        let mut list = div().flex().flex_col();
+        for (i, c) in comps.iter().take(6).enumerate() {
+            let name = c.clone();
+            list = list.child(
+                div()
+                    .id(SharedString::from(format!("sk-comp-{c}")))
+                    .px(px(6.))
+                    .h(px(20.))
+                    .flex()
+                    .items_center()
+                    .text_size(px(12.))
+                    .cursor_pointer()
+                    .text_color(Theme::text())
+                    .when(i == ed.choice.min(comps.len().saturating_sub(1)), |d| d.bg(Theme::accent_soft()))
+                    .hover(|s| s.bg(Theme::hover()))
+                    .child(c.clone())
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        if let Some(e) = v.edit.as_mut() {
+                            e.field.complete(&name);
+                            e.choice = 0;
+                            e.error = None;
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
+        Some(
+            div()
+                .id("sk-dim-field")
+                .absolute()
+                .left(px(left as f32))
+                .top(px(top as f32))
+                .w(px(w as f32))
+                .bg(Theme::raised())
+                .border_1()
+                .border_color(Theme::accent())
+                .rounded(px(4.))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .h(px(26.))
+                        .px(px(6.))
+                        .text_size(px(13.))
+                        .font_family(Theme::mono_font())
+                        .text_color(Theme::text())
+                        .child(before)
+                        .child(div().w(px(1.)).h(px(15.)).bg(Theme::accent()))
+                        .child(after),
+                )
+                .child(div().px(px(6.)).pb(px(4.)).text_size(px(11.)).text_color(colour).child(msg))
+                .when(!comps.is_empty(), |d| d.child(div().border_t_1().border_color(Theme::border()).child(list)))
+                .into_any_element(),
+        )
     }
 
     fn status_line(&self) -> gpui::Div {
@@ -484,7 +829,7 @@ impl Render for SketchEditor {
             }
         }
         let scene = paint::Scene {
-            doc: self.doc.clone(),
+            doc: self.preview_doc(),
             view: self.view,
             sel: self.sel.clone(),
             hover: self.hover.clone(),
@@ -520,6 +865,7 @@ impl Render for SketchEditor {
             .flex_col()
             .bg(Theme::bg())
             .child(self.toolbar(cx))
+            .child(self.constraint_bar(cx))
             .child(
                 div()
                     .id("sketch-canvas")
@@ -551,7 +897,8 @@ impl Render for SketchEditor {
                     }))
                     .on_scroll(cx.listener(Self::scroll))
                     .on_pinch(cx.listener(Self::pinch))
-                    .child(surface),
+                    .child(surface)
+                    .children(self.dim_field(cx)),
             )
             .child(self.status_line())
     }

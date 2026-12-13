@@ -1,6 +1,7 @@
 //! Canvas painting: grid, axes, geometry coloured by solve state, selection/hover, tool previews,
 //! snap glyphs and the box-select rectangle.
 use super::model::{self, SnapKind, SolveState, V2, View2};
+use super::overlay;
 use super::tools::{Pending, Tool};
 use gpui::{
     App, Bounds, Hsla, PathBuilder, Pixels, Point, Rgba, SharedString, TextAlign, TextRun, Window, fill, outline,
@@ -153,7 +154,11 @@ pub fn paint(b: Bounds<Pixels>, sc: &Scene, window: &mut Window, cx: &mut App) {
         SolveState::Failed => c_failed(),
     };
     let at = |n: &str| model::point_index(doc, n).map(|i| pos[i]);
-    let is_sel = |s: &model::Sel| sc.sel.contains(s);
+    let picks: &[model::Sel] = match &sc.pending {
+        Pending::Dim { picks } => picks,
+        _ => &[],
+    };
+    let is_sel = |s: &model::Sel| sc.sel.contains(s) || picks.contains(s);
     let is_hover = |s: &model::Sel| sc.hover.as_ref() == Some(s);
     for (i, e) in doc.entities.iter().enumerate() {
         let me = model::Sel::Entity(e.name.clone());
@@ -197,6 +202,51 @@ pub fn paint(b: Bounds<Pixels>, sc: &Scene, window: &mut Window, cx: &mut App) {
         p.dot(window, pos[i], r, c);
     }
 
+    // Constraint glyphs and dimensions, over the geometry.
+    let c_dim = rgb(0x7fc8b4);
+    for it in overlay::layout(doc, &view) {
+        let me = model::Sel::Constraint(it.ci);
+        let color = if is_sel(&me) {
+            c_selected()
+        } else if is_hover(&me) {
+            c_hover()
+        } else {
+            c_dim
+        };
+        let pt = |v: V2| point(px((v[0]) as f32) + b.origin.x, px((v[1]) as f32) + b.origin.y);
+        for l in &it.lines {
+            if l.len() < 2 {
+                continue;
+            }
+            let mut pb = PathBuilder::stroke(px(1.0));
+            pb.move_to(pt(l[0]));
+            for q in &l[1..] {
+                pb.line_to(pt(*q));
+            }
+            if let Ok(path) = pb.build() {
+                window.paint_path(path, color);
+            }
+        }
+        let r = it.rect;
+        let bounds = Bounds::from_corners(pt([r.x0, r.y0]), pt([r.x1, r.y1]));
+        if it.dim {
+            window.paint_quad(fill(bounds, rgba(0x1b1d22ee)));
+            text(window, cx, &it.text, point(bounds.origin.x + px(5.), bounds.origin.y + px(1.5)), color, 11.5);
+        } else {
+            window.paint_quad(fill(bounds, rgba(0x23272eee)));
+            window.paint_quad(outline(bounds, color, Default::default()));
+            let tw = overlay::text_w(&it.text) - 10.0;
+            text(
+                window,
+                cx,
+                &it.text,
+                point(bounds.origin.x + px(((overlay::GLYPH - tw) / 2.0) as f32), bounds.origin.y + px(1.5)),
+                color,
+                11.5,
+            );
+        }
+    }
+
     // Tool preview from the pending step to the snapped cursor.
     if let (Some(sn), true) = (&sc.snap, sc.tool != Tool::Select) {
         let cur = sn.pos;
@@ -222,7 +272,7 @@ pub fn paint(b: Bounds<Pixels>, sc: &Scene, window: &mut Window, cx: &mut App) {
                 let sw = model::sweep(a0, model::angle(model::sub(cur, c)));
                 p.polyline(window, &arc_points(c, r, a0, sw, view.scale), 1.4, c_preview(), false);
             }
-            Pending::None => {}
+            Pending::None | Pending::Dim { .. } => {}
         }
         // Snap glyph next to the cursor.
         let glyph = match &sn.kind {

@@ -6,7 +6,10 @@ use pm_core::SketchDoc;
 
 /// A plate with a hole and a construction centre line, as the workspace would pass it.
 pub fn sample_doc() -> SketchDoc {
-    let text = r#"
+    pm_lang::sketches(SAMPLE).into_iter().next().unwrap_or_default()
+}
+
+const SAMPLE: &str = r#"
 let plate = sketch {
   point p1 = [0, 0]
   point p2 = [80, 0]
@@ -28,7 +31,13 @@ let plate = sketch {
   fix p1 = [0, 0]
 }
 "#;
-    pm_lang::sketches(text).into_iter().next().unwrap_or_default()
+
+/// The plate with parameters and a few dimensions, as the demo window shows it.
+pub fn dimensioned_doc() -> SketchDoc {
+    let mut src = String::from("param width = 80\nparam depth = 50\nparam hole_d = 20\n");
+    src.push_str(SAMPLE);
+    let src = src.replace("  fix p1 = [0, 0]\n}", "  fix p1 = [0, 0]\n  length l1 = width\n  length l2 = depth\n  radius c1 = hole_d / 2\n}");
+    pm_lang::sketches(&src).into_iter().next().unwrap_or_default()
 }
 
 pub fn requested() -> bool {
@@ -42,10 +51,29 @@ pub fn run() {
         let opened = cx.open_window(opts, |window, cx| {
             let ed = cx.new(|cx| {
                 let mut e = SketchEditor::new(window, cx);
-                e.set_doc(sample_doc(), cx);
+                e.set_param_values(vec![("width".into(), 80.0), ("depth".into(), 50.0), ("hole_d".into(), 20.0)], cx);
+                e.set_doc(dimensioned_doc(), cx);
                 e
             });
             window.focus(&ed.read(cx).focus.clone(), cx);
+            // For looking at states without driving the mouse: `--select l1,p3` selects, `--edit N`
+            // opens the field on constraint N, `--type TEXT` types into it.
+            let arg = |k: &str| std::env::args().skip_while(|a| a != k).nth(1);
+            ed.update(cx, |e, cx| {
+                if let Some(list) = arg("--select") {
+                    e.sel = list
+                        .split(',')
+                        .map(|n| if n.starts_with('p') { super::Sel::Point(n.into()) } else { super::Sel::Entity(n.into()) })
+                        .collect();
+                }
+                if let Some(n) = arg("--edit").and_then(|n| n.parse::<usize>().ok()) {
+                    e.open_edit(super::DimTarget::Existing(n), cx);
+                    if let (Some(t), Some(ed)) = (arg("--type"), e.edit.as_mut()) {
+                        ed.field.insert(&t);
+                    }
+                }
+                cx.notify();
+            });
             cx.subscribe(&ed, |ed, ev: &SketchEvent, cx| match ev {
                 SketchEvent::Changed(d) => {
                     eprintln!("sketch-demo: Changed ({} points, {} entities, dof {})", d.points.len(), d.entities.len(), d.solved.dof);
