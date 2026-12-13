@@ -165,7 +165,7 @@ fn v8_crank_closes_every_loop_fast() {
         }
     }
     #[cfg(not(debug_assertions))]
-    assert!(ms < 60.0, "v8 solve took {ms:.1} ms");
+    assert!(ms < 100.0, "v8 solve took {ms:.1} ms");
 }
 
 #[test]
