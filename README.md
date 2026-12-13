@@ -96,6 +96,30 @@ More in the reference: `revolve`, `polar` / `linear` / `grid` patterns, `mirror`
 with suffixes (`2in`), `fn` definitions, `if` expressions, choice and bool params, and drawing
 options (sheet sizes, scale, hidden lines, notes, architectural style).
 
+### Assemblies
+
+A `comp` is a named solid that can be placed many times; instances share one definition, so
+changing it changes every copy. `asm` groups components into a sub-assembly that can itself be
+placed, `import` brings in another model with its params overridden, and `on` seats one thing
+against a side of another from bounding boxes:
+
+```
+import "parts/bolt.pmod" as bolt
+let top  = comp("top", box(width, depth, 25) |> move(0, 0, height - 25))
+let post = comp("leg", box(50, 50, height - 25))
+
+assembly "table" = [
+  top,
+  post |> on(top, side = "bottom") |> grid(2, 2, 2 * dx, 2 * dy) |> move(-dx, -dy, 0),
+  bolt(d = 6, len = 30) |> on(top, side = "top", offset = -30),   // sink the shank into the top
+]
+drawing "table" { view front; view iso }      // adds a parts list: item, name, quantity
+```
+
+Drawing an assembly shows every instance and a parts list; a drawing named after a sub-assembly
+placed several times shows one copy. Sheets default to US Letter (landscape). Full rules are in
+[`docs/lang.md`](docs/lang.md).
+
 ## Examples
 
 All in [`examples/`](examples/); the app's **Examples** menu opens them, and `pm check` verifies them.
@@ -104,6 +128,12 @@ All in [`examples/`](examples/); the app's **Examples** menu opens them, and `pm
 | --- | --- | --- |
 | <img src="docs/screenshots/render-bracket.png" alt="bracket"><br>**bracket**: perforated plate, parametric hole row, section view | <img src="docs/screenshots/render-housing.png" alt="housing"><br>**housing**: flanged bearing housing with bolt circle, stepped bore and radial port | <img src="docs/screenshots/render-enclosure.png" alt="enclosure"><br>**enclosure**: filleted, shelled case with vents, screw bosses and a lid (SDF kernel) |
 | <img src="docs/screenshots/render-gear.png" alt="gear"><br>**gear**: spur gear from one computed polygon, lightening holes and keyway | <img src="docs/screenshots/render-wall.png" alt="wall"><br>**wall**: recessed-panel wall in inches, architectural sheet with feet-inches dimensions | <img src="docs/screenshots/render-pavilion.png" alt="pavilion"><br>**pavilion**: slab, columns and gabled roof in feet, plan and elevations |
+
+Assembly and sketch examples (round 2):
+
+- **table** ([`examples/table.pmod`](examples/table.pmod)): a top, four legs placed from one `comp` definition, and bolts brought in with `import "parts/bolt.pmod" as bolt` (`bolt(d = 6, len = 30)` overrides its params). `on(top, side = "bottom")` seats the legs under the top and params set the size and bolts per leg. Its drawing carries a parts list.
+- **caster** ([`examples/caster.pmod`](examples/caster.pmod)): a swivel caster built once as an `asm(...)` of plate, stem, fork and wheel, then placed four times under a deck.
+- **sketch_plate** ([`examples/sketch_plate.pmod`](examples/sketch_plate.pmod)): a plate with a hole and a gusset from two constraint-solved sketches, one on the XY plane and one on XZ, both driven by the same params.
 
 Generated sheets (the housing in mechanical style, the pavilion and wall in architectural style):
 
@@ -200,9 +230,8 @@ Round 2 is **in progress** and not in the current build:
   geometry, dimensions that accept param expressions, constraint tools), sketches on the XY/XZ/YZ planes, and extrude/revolve tools that append
   code to the model.
 - **Parameters manager:** add, rename and delete params from the app.
-- **Assemblies:** components placed many times, nested sub-assemblies, `import`ed models with
-  overridden params, and a parts list on assembly drawings.
-- **Sheet size:** Letter as the default drawing sheet, with a selector.
+- **Assemblies:** the language side has shipped (see "Assemblies" above); the app's assembly tree (expand, hide, isolate) is in progress.
+- **Sheet size:** Letter is now the default drawing sheet (`sheet A3` etc. in a drawing, or `pm build --sheet`); the in-app selector is in progress.
 
 Not planned yet: sketching on a model face, and joints or motion between assembly parts.
 
