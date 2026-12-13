@@ -236,3 +236,27 @@ motion "spinup" {
   drive "valve 15" = lift(spin(t), 7, 0)
   drive "valve 16" = lift(spin(t), 7, 1)
 }
+
+// For watching: the same cycle slowed to 30 rpm (720 degrees in 4 s, 5 degree frames).
+motion "show" {
+  mechanism "engine"
+  duration 4
+  fps 36
+  drive "main" = 180 * t
+  drive "valve 1" = lift(180 * t, 0, 0)
+  drive "valve 2" = lift(180 * t, 0, 1)
+  drive "valve 3" = lift(180 * t, 1, 0)
+  drive "valve 4" = lift(180 * t, 1, 1)
+  drive "valve 5" = lift(180 * t, 2, 0)
+  drive "valve 6" = lift(180 * t, 2, 1)
+  drive "valve 7" = lift(180 * t, 3, 0)
+  drive "valve 8" = lift(180 * t, 3, 1)
+  drive "valve 9" = lift(180 * t, 4, 0)
+  drive "valve 10" = lift(180 * t, 4, 1)
+  drive "valve 11" = lift(180 * t, 5, 0)
+  drive "valve 12" = lift(180 * t, 5, 1)
+  drive "valve 13" = lift(180 * t, 6, 0)
+  drive "valve 14" = lift(180 * t, 6, 1)
+  drive "valve 15" = lift(180 * t, 7, 0)
+  drive "valve 16" = lift(180 * t, 7, 1)
+}

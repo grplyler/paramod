@@ -210,3 +210,23 @@ fn v8_engine() {
     let r = e.run_motion("run").unwrap();
     assert!(r.max_residual < 1e-6);
 }
+
+/// The experiment docs/v8.md reports: `spinup` with the crank motor removed, so only the gas loads
+/// (functions of time along the motor's ramp, not of the simulated angle) and gravity act.
+/// `cargo test --release -p pm-engine --test v8 -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn free_crank_spinup() {
+    let mut e = Engine::new();
+    e.set_source(V8.replace("  drive \"main\" = spin(t)\n", ""));
+    let r = e.run_motion("spinup").unwrap();
+    let main = joint(&e, "main");
+    let spin = r.study.drivers.first();
+    assert!(spin.is_none_or(|d| d.joint != main));
+    for k in (0..r.frames.len()).step_by(50).chain([r.frames.len() - 1]) {
+        let f = &r.frames[k];
+        let w = if k > 0 { (f.joint_values[main] - r.frames[k - 1].joint_values[main]).to_degrees() * r.study.fps / 6.0 } else { 0.0 };
+        eprintln!("t {:.2} s: crank {:8.1} deg, {:7.1} rpm (the motor's ramp would be at {:.0} deg)", f.time, f.joint_values[main].to_degrees(), w, 3000.0 * f.time * f.time / 0.8 * 6.0);
+    }
+    eprintln!("max joint gap {:.3} mm", r.max_residual);
+}
