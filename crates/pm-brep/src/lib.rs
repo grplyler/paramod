@@ -28,6 +28,25 @@ fn panic_msg(e: &(dyn std::any::Any + Send)) -> String {
         .unwrap_or_else(|| "unknown panic".into())
 }
 
+/// Context for a failed operation, independent of the current source revision.
+#[derive(Debug)]
+pub struct FailedOperand {
+    pub key: String,
+    pub operation: &'static str,
+    pub index: usize,
+}
+
+impl std::fmt::Display for FailedOperand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let hint = match self.operation {
+            "difference" => "extend cutters past both faces or use hole() for a through cut",
+            "union" => "avoid touching or coplanar faces, or extrude one combined outline",
+            _ => "check that both operands overlap by a nonzero volume",
+        };
+        write!(f, "{} operand {} ({hint})", self.operation, self.index)
+    }
+}
+
 /// Opaque exact solid.
 pub struct Brep(pub(crate) Box<dyn std::any::Any + Send + Sync>);
 
@@ -35,7 +54,7 @@ pub struct Brep(pub(crate) Box<dyn std::any::Any + Send + Sync>);
 /// callers then fall back to the SDF mesher.
 pub fn build(shape: &Shape) -> anyhow::Result<Brep> {
     if shape.needs_sdf() {
-        anyhow::bail!("shape uses an SDF-only feature (fillet, shell, offset, blend, twist or taper)");
+        anyhow::bail!("shape uses an SDF-only feature (fillet, shell, offset, blend, thread, twist or taper)");
     }
     // Run on a worker thread so a slow or looping boolean cannot hang the caller; a timed-out
     // worker is abandoned and its result dropped.

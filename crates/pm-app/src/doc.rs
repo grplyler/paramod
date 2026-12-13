@@ -60,6 +60,7 @@ pub enum Request {
     /// Pose a mechanism by hand; answers `DocMsg::Pose`. Only the newest in a batch is solved.
     Pose(PoseRequest),
     SetSource(String),
+    DrawingEdit(u64, pm_sheet::manual::Book),
     SetParam(String, Value),
     Open(PathBuf),
     New,
@@ -205,6 +206,7 @@ fn worker(
             matches!(
                 x,
                 Request::SetSource(_)
+                    | Request::DrawingEdit(..)
                     | Request::SetParam(..)
                     | Request::Open(_)
                     | Request::New
@@ -225,6 +227,13 @@ fn worker(
         for step in steps {
             let res = catch_unwind(AssertUnwindSafe(|| -> anyhow::Result<Option<DocMsg>> {
                 match step {
+                    Request::DrawingEdit(rev, book) => {
+                        let mut g = lock(&engine);
+                        anyhow::ensure!(g.revision() == rev, "Drawing changed during edit. Please retry.");
+                        let source = pm_sheet::manual::write(g.source(), &book)?;
+                        g.set_source(source);
+                        Ok(None)
+                    }
                     Request::SetSource(s) => {
                         lock(&engine).set_source(s);
                         Ok(None)

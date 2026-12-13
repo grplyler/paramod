@@ -225,6 +225,7 @@ fn sigma_max2(m: DMat2) -> f64 {
 /// Compiled 3D node.
 #[derive(Debug)]
 pub(crate) enum Node {
+    Thread { radius: f64, pitch: f64, depth: f64, h: f64, lip: f64 },
     Empty,
     Box { half: DVec3, rr: f64 },
     Sphere { r: f64 },
@@ -283,6 +284,20 @@ impl Node {
     fn build(s: &Shape, f: f64) -> Node {
         let kids = |c: &[Shape]| c.iter().map(|s| Node::build(s, f)).collect::<Vec<_>>();
         match s {
+            Shape::Hole(t) => {
+                // Mirror the meridian across the axis, keeping the centre strictly
+                // inside the cutter and avoiding seams at the top of the countersink.
+                let mut wall = t.tool_wall();
+                let reflected: Vec<_> = wall.iter().rev().map(|q| DVec2::new(-q.x, q.y)).collect();
+                wall.extend(reflected);
+                Node::Revolve { p: P2::compile(&Profile::Polygon(wall), f), angle: None }
+            }
+            Shape::Thread { radius, pitch, depth, h } => {
+                let slope = 2.0 * depth / pitch.abs();
+                let angular = 2.0 * depth / (TAU * (radius - depth));
+                let lip = (1.0 + slope * slope + angular * angular).sqrt();
+                Node::Thread { radius: *radius, pitch: *pitch, depth: *depth, h: *h, lip }
+            }
             Shape::Box { half } => {
                 let half = half.abs();
                 if half.min_element() <= 0.0 {
@@ -368,6 +383,14 @@ impl Node {
                 } else {
                     sd_capped_cone(q, hh, *r1, *r2)
                 }
+            }
+            Node::Thread { radius, pitch, depth, h, lip } => {
+                let phase = p.z / pitch - p.y.atan2(p.x) / TAU;
+                let groove = (phase - phase.round()).abs() * 2.0 * depth;
+                let rho = p.truncate().length();
+                // Clamp to the cylindrical core near the axis, where azimuth is singular.
+                let wall = ((rho - radius + groove) / lip).min(rho - (radius - depth));
+                wall.max((-p.z).max(p.z - h))
             }
             Node::Torus { major, minor } => {
                 DVec2::new(p.truncate().length() - major, p.z).length() - minor

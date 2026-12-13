@@ -32,9 +32,58 @@ pub enum Seg2 {
     Arc { to: DVec2, center: DVec2, ccw: bool },
 }
 
+/// Axial through cutter with an optional seat on the +Z side of the stock.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Hole {
+    pub radius: f64,
+    pub height: f64,
+    pub seat: f64,
+    pub depth: f64,
+    pub tapered: bool,
+}
+
+impl Hole {
+    /// Extend the tool beyond both faces to avoid coincident caps on general cuts.
+    pub fn overrun(self) -> f64 {
+        self.height * 0.01
+    }
+
+    pub fn tool_wall(self) -> Vec<DVec2> {
+        let mut wall = self.wall();
+        wall[0].y = -self.overrun();
+        if self.tapered {
+            wall.push(DVec2::new(self.seat, self.height + self.overrun()));
+        } else {
+            wall.last_mut().unwrap().y += self.overrun();
+        }
+        wall
+    }
+
+    /// Bottom to top meridian, clipped to the nominal thickness.
+    pub fn wall(self) -> Vec<DVec2> {
+        let mut p = vec![DVec2::new(self.radius, 0.0)];
+        if self.depth > 0.0 {
+            p.push(DVec2::new(self.radius, self.height - self.depth));
+            if !self.tapered {
+                p.push(DVec2::new(self.seat, self.height - self.depth));
+            }
+        }
+        p.push(DVec2::new(self.seat, self.height));
+        p
+    }
+}
+
 /// Solid feature tree: the single geometry IR. Every backend (SDF mesher, B-rep/STEP) consumes this.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Shape {
+    Hole(Hole),
+    /// Single-start helical V thread, major radius and signed pitch (negative for left hand).
+    Thread {
+        radius: f64,
+        pitch: f64,
+        depth: f64,
+        h: f64,
+    },
     /// Centered on the origin.
     Box { half: DVec3 },
     /// Centered on the origin.
@@ -66,7 +115,7 @@ impl Shape {
     /// twisted or tapered extrude).
     pub fn needs_sdf(&self) -> bool {
         match self {
-            Shape::Fillet { .. } | Shape::Shell { .. } | Shape::Offset { .. } | Shape::Blend { .. } => true,
+            Shape::Thread { .. } | Shape::Fillet { .. } | Shape::Shell { .. } | Shape::Offset { .. } | Shape::Blend { .. } => true,
             Shape::Extrude { twist, scale, .. } => *twist != 0.0 || *scale != 1.0,
             Shape::Union(c) | Shape::Inter(c) => c.iter().any(Shape::needs_sdf),
             Shape::Diff(a, c) => a.needs_sdf() || c.iter().any(Shape::needs_sdf),

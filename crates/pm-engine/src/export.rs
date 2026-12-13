@@ -82,7 +82,12 @@ impl Engine {
         let date = chrono::Local::now().format("%Y-%m-%d").to_string();
         let count = chosen.len();
         let mut sheets = Vec::new();
+        let edits = pm_sheet::manual::read(self.source())?;
+        let mut occurrences = std::collections::HashMap::new();
         for (i, spec) in chosen.into_iter().enumerate() {
+            let page = occurrences.entry(&spec.name).or_insert(0);
+            let edit = edits.get(&spec.name).and_then(|pages| pages.get(page)).cloned().unwrap_or_default();
+            *page += 1;
             let (shown, bom) = self.drawn(&spec.name);
             let shown: &[pm_core::PartMesh] = &shown;
             let views: Vec<_> = spec.views.iter().map(|v| pm_draft::project(shown, v)).collect();
@@ -91,9 +96,9 @@ impl Engine {
             if approx {
                 let mut spec = spec.clone();
                 spec.notes.push("Dimensions approximate (meshed geometry)".into());
-                sheets.push(pm_sheet::layout(&spec, &views, &meta));
+                sheets.push(pm_sheet::layout_edited(&spec, &views, &meta, &edit));
             } else {
-                sheets.push(pm_sheet::layout(spec, &views, &meta));
+                sheets.push(pm_sheet::layout_edited(spec, &views, &meta, &edit));
             }
         }
         Ok(sheets)

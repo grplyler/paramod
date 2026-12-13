@@ -5,8 +5,10 @@ server and chat agent share one `SharedEngine = Arc<Mutex<Engine>>`. Signatures:
 
 ## Build pipeline (inside `set_source`)
 
-1. `pm_lang::eval_at(source, dir)` (`dir` = the file's directory, for `import`) gives a `Scene`
-   (params, parts, drawing specs, diagnostics).
+1. `pm_lang::eval_with_locations(source, dir)` (`dir` = the file's directory, for `import`) gives a `Scene`
+   (params, parts, drawing specs, diagnostics) and a separate source map. A Boolean failure
+   reports the operation, operand index and a suggested fix. Revisions resolve the location
+   again even on a cache hit. Ambiguous operands fall back to the part or assembly expression.
 2. Per part, peel the outer `Transform`s off its shape: the rest is its *definition*, keyed by its
    exact contents. Each distinct definition is built once: if `!shape.needs_sdf()`, try
    `pm_brep::build` then `tessellate` (catch panics, cap the time); on any failure, or for SDF-only
@@ -14,7 +16,7 @@ server and chat agent share one `SharedEngine = Arc<Mutex<Engine>>`. Signatures:
    mesh moved by its placement, so 100 instances of one component cost one mesh. The cache lives
    across rebuilds (entries unused for 8 builds are dropped), so a param change rebuilds only the
    definitions whose shape changed; moving instances rebuilds nothing. `Engine::mesh_builds()`
-   counts definitions built.
+   counts definitions built. Unchanged instances at the same index reuse their placed mesh.
 3. Keep the previous meshes when the new source has errors, so the viewport never goes blank.
 
 `Engine::tree()` returns the assembly tree (`TreeNode`: assemblies with children, instances with
@@ -95,17 +97,45 @@ One registry, served unchanged by MCP and by the in-app chat. All arguments are 
 | `edit_source` | `old`, `new`, `all?` | Exact string replace (must match once unless `all`); then as `set_source` |
 | `list_params` | none | Name, value, kind, range, doc for each param |
 | `set_params` | `values` (object name to value) | Summary after rebuild |
+| `build_and_validate` | `source?`, `study?`, `samples?`, `clearance?`, `preview?`, `view?`, `width?`, `height?` | Build diagnostics, timing, quality, summary, sampled conflicts, motion and preview |
 | `describe_model` | none | `Summary` JSON: unit, bounds, parts (path, def, backend, size, volume), drawings; with assemblies, the tree as indented text |
 | `list_sketches` | none | Every sketch as an editable `SketchDoc` JSON (plane, entities, constraints with expressions and values, solver result) |
 | `render_view` | `view?` (front..iso), `width?`, `height?`, `motion?` (study), `time?` (s), `section?` (`{axis, offset, flip?, caps?, hatch?}`) | PNG image of the shaded model, optionally posed at a motion time and cut by a section plane |
 | `list_mechanisms` | none | Per mechanism: ground, bodies and their parts, joints (kind, bodies, axis, limits), couplings, mobility, studies |
 | `run_motion` | `study?`, `joints?`, `rows?` | Solver time, worst residual, driver effort range, and a table of joint values over time (degrees / model units) |
 | `render_drawing` | `drawing?`, `sheet?`, `sheet_size?` | PNG image of a drawing sheet, so the agent can check it |
-| `export` | `format` (step, stl, pdf, svg, png), `path`, `drawing?`, `sheet_size?` | Paths written |
+| `export` | `format` (step, stl, pdf, svg, png, gif), `path`, `drawing?`, `sheet_size?`, GIF options below | Paths written |
 | `list_examples` / `get_example` | none / `name` | Bundled example models from `examples/` |
 
-Mutating tools: `set_source`, `edit_source`, `set_params`. After each, the engine fires `on_change`
+Supplying source to `build_and_validate` replaces the editor text. Omitting it checks the current build.
+After a source change from this tool, `set_source`, `edit_source` or `set_params`, the engine fires `on_change`
 and the app refreshes. Tool errors are returned as text the agent can act on (line, column, message).
+
+### Checking a mechanism
+
+After opening the hinge, call `build_and_validate` with
+`{"study":"Swing","samples":241,"clearance":0,"preview":false}`.
+The default is nine poses of the first study, or one static pose without a study.
+The preview defaults to the as-built isometric view. A renderer failure leaves
+the numerical report available with a `preview_error`. Source errors suppress
+the last good model in this report. Check `quality.all_brep` for exact geometry
+separately from `status`, which describes conflicts or failed checks.
+
+After rejecting distant bounding boxes, the checker probes mesh points and an
+interior grid, then refines the best sample using both solids' signed distance
+fields. Negative `estimated_gap` indicates a sampled interior overlap. Its
+magnitude is a local estimate, not a minimum translation distance. Contact
+within 0.000001 mm is permitted at zero requested clearance. Positive clearance
+applies to every pair, including washers and other intended contacts. The report
+retains the worst sample per pair and lists up to 100 pairs. Check `incomplete`
+for missing geometry or work limits (2 million pair checks or 12,000 nearby
+pairs). Thin features or between-frame interference may be missed.
+
+For a looping animation call `export` with
+`{"format":"gif","path":"out/hinge.gif","study":"Swing","frames":60}`.
+Optional `view`, `width` and `height` default to iso and 640 × 480. The default
+frame budget is 48, capped by the solver frames, 240 and GIF timing resolution.
+The renderer uses one camera for the entire motion and encodes each frame in memory.
 
 ## Files
 

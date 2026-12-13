@@ -106,6 +106,11 @@ fn xf3(t: &DAffine3, b: B3) -> B3 {
 
 pub(crate) fn shape(s: &Shape) -> Option<B3> {
     match s {
+        Shape::Hole(tool) => {
+            let r = tool.seat;
+            Some((DVec3::new(-r, -r, -tool.overrun()), DVec3::new(r, r, tool.height + tool.overrun())))
+        }
+        Shape::Thread { radius, h, .. } => Some((DVec3::new(-*radius, -*radius, 0.0), DVec3::new(*radius, *radius, *h))),
         Shape::Box { half } => {
             let h = half.abs();
             (h.min_element() > 0.0).then_some((-h, h))

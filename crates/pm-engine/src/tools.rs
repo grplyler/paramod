@@ -1,6 +1,7 @@
 //! The one tool registry AI agents use. pm-mcp exposes it over MCP, pm-ai gives it to the chat
 //! agent, so both always have the same abilities. CONTRACT (T0): signatures fixed. Tool list and
 //! schemas: docs/engine.md.
+mod validate;
 use crate::{Engine, ExportFormat, SharedEngine, ViewPreset};
 use pm_core::{Diagnostic, ParamKind, Severity, Value};
 use serde_json::{Value as Json, json};
@@ -62,6 +63,7 @@ pub fn list() -> Vec<ToolSpec> {
             input_schema: json!({"type": "object", "properties": {"values": {"type": "object", "description": "Map of param name to new value", "additionalProperties": {"type": ["number", "boolean", "string"]}}}, "required": ["values"]}),
             mutates: true,
         },
+        validate::spec(),
         ToolSpec { name: "describe_model", description: "Summary JSON of the built model: unit, bounds, parts (path, def, backend brep/sdf, size, volume), drawings, error counts; for models with assemblies also the assembly tree with the part index of each instance.", input_schema: none(), mutates: false },
         ToolSpec { name: "list_sketches", description: "Every `let x = sketch { }` in the model as an editable JSON document: plane, points, entities, constraints (with their expressions and evaluated values) and the solver result (dof, converged, closed, message).", input_schema: none(), mutates: false },
         ToolSpec {
@@ -103,9 +105,14 @@ pub fn list() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "export",
-            description: "Write the model to a file: step, stl, pdf (all drawings), svg (one file per sheet) or png (shaded iso render).",
+            description: "Write the model to a file: step, stl, pdf (all drawings), svg (one file per sheet), png (shaded iso render) or gif (looping motion study).",
             input_schema: json!({"type": "object", "properties": {
-                "format": {"type": "string", "enum": ["step", "stl", "pdf", "svg", "png"]},
+                "format": {"type": "string", "enum": ["step", "stl", "pdf", "svg", "png", "gif"]},
+                "study":{"type":"string","description":"GIF motion study, defaults to first"},
+                "frames":{"type":"integer","minimum":2,"maximum":240,"description":"GIF frames, default 48"},
+                "view":{"type":"string","enum":VIEWS,"description":"GIF camera"},
+                "width":{"type":"integer","minimum":64,"maximum":1280,"description":"GIF width"},
+                "height":{"type":"integer","minimum":64,"maximum":1280,"description":"GIF height"},
                 "path": {"type": "string", "description": "Output file path"},
                 "drawing": {"type": "string", "description": "Limit pdf/svg to one drawing"},
                 "sheet_size": {"type": "string", "enum": SHEET_SIZES, "description": "Paper size for drawings with no `sheet` line (default: the engine's default, Letter)"}}, "required": ["format", "path"]}),
@@ -277,6 +284,56 @@ fn tree_text(nodes: &[crate::TreeNode]) -> String {
     out
 }
 
+fn motion_report(e: &Engine, r: &crate::MotionResult, rows: usize, wanted: Option<Vec<String>>) -> Result<Json, String> {
+    let mech = e.mechanisms().iter().find(|m| m.name == r.mechanism).ok_or("mechanism vanished")?;
+    let cols: Vec<usize> = match &wanted {
+        Some(names) => names
+            .iter()
+            .map(|n| {
+                mech.joints.iter().position(|j| &j.name == n).ok_or_else(|| {
+                    format!("no joint `{n}`; joints are: {}", mech.joints.iter().map(|j| j.name.as_str()).collect::<Vec<_>>().join(", "))
+                })
+            })
+            .collect::<Result<_, _>>()?,
+        None => (0..mech.joints.len())
+            .filter(|&i| {
+                matches!(mech.joints[i].kind, pm_core::JointKind::Revolute | pm_core::JointKind::Slider | pm_core::JointKind::Cylindrical)
+            })
+            .collect(),
+    };
+    let conv = |ji: usize, v: f64| if matches!(mech.joints[ji].kind, pm_core::JointKind::Slider) { v } else { v.to_degrees() };
+    let n = r.frames.len();
+    let idx: Vec<usize> = (0..rows.min(n)).map(|k| if rows.min(n) <= 1 { 0 } else { k * (n - 1) / (rows.min(n) - 1) }).collect();
+    let mut table = vec![];
+    for &fi in &idx {
+        let f = &r.frames[fi];
+        let mut row = serde_json::Map::new();
+        row.insert("t".into(), json!(round3(f.time)));
+        for &ji in &cols {
+            row.insert(mech.joints[ji].name.clone(), json!(round3(conv(ji, f.joint_values.get(ji).copied().unwrap_or(0.0)))));
+        }
+        table.push(Json::Object(row));
+    }
+    let efforts: Vec<Json> = r
+        .efforts
+        .iter()
+        .zip(&r.study.drivers)
+        .map(|(v, d)| {
+            let (lo, hi) = v.iter().fold((f64::MAX, f64::MIN), |(l, h), x| (l.min(*x), h.max(*x)));
+            let mean = if v.is_empty() { 0.0 } else { v.iter().sum::<f64>() / v.len() as f64 };
+            json!({"joint": mech.joints.get(d.joint).map(|j| j.name.as_str()).unwrap_or("?"), "min": round3(lo), "max": round3(hi), "mean": round3(mean)})
+        })
+        .collect();
+    let out = json!({
+        "mechanism": r.mechanism, "study": r.study.name,
+        "kind": if r.study.kind == pm_core::StudyKind::Dynamic { "dynamic" } else { "kinematic" },
+        "frames": n, "duration_s": r.study.duration, "fps": r.study.fps,
+        "mobility": r.mobility, "solve_ms": round3(r.solve_ms), "max_residual": r.max_residual,
+        "driver_effort": efforts, "notes": r.notes, "table": table,
+    });
+    Ok(out)
+}
+
 fn run(engine: &SharedEngine, name: &str, args: &Json) -> Result<ToolOutput, String> {
     match name {
         "lang_reference" => Ok(ToolOutput::ok(pm_lang::REFERENCE)),
@@ -334,6 +391,7 @@ fn run(engine: &SharedEngine, name: &str, args: &Json) -> Result<ToolOutput, Str
             e.set_source(src);
             Ok(after_rebuild(&e))
         }
+        "build_and_validate" => validate::run(engine, args),
         "describe_model" => {
             let e = lock(engine);
             let mut text = serde_json::to_string_pretty(&e.summary()).unwrap_or_default();
@@ -387,44 +445,7 @@ fn run(engine: &SharedEngine, name: &str, args: &Json) -> Result<ToolOutput, Str
             let wanted: Option<Vec<String>> = args.get("joints").and_then(Json::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect());
             let e = lock(engine);
             let r = e.run_motion(study).map_err(|x| x.to_string())?;
-            let mech = e.mechanisms().iter().find(|m| m.name == r.mechanism).ok_or("mechanism vanished")?;
-            let cols: Vec<usize> = match &wanted {
-                Some(names) => names
-                    .iter()
-                    .map(|n| mech.joints.iter().position(|j| &j.name == n).ok_or_else(|| format!("no joint `{n}`; joints are: {}", mech.joints.iter().map(|j| j.name.as_str()).collect::<Vec<_>>().join(", "))))
-                    .collect::<Result<_, _>>()?,
-                None => (0..mech.joints.len()).filter(|&i| matches!(mech.joints[i].kind, pm_core::JointKind::Revolute | pm_core::JointKind::Slider | pm_core::JointKind::Cylindrical)).collect(),
-            };
-            let conv = |ji: usize, v: f64| if matches!(mech.joints[ji].kind, pm_core::JointKind::Slider) { v } else { v.to_degrees() };
-            let n = r.frames.len();
-            let idx: Vec<usize> = (0..rows.min(n)).map(|k| if rows.min(n) <= 1 { 0 } else { k * (n - 1) / (rows.min(n) - 1) }).collect();
-            let mut table = vec![];
-            for &fi in &idx {
-                let f = &r.frames[fi];
-                let mut row = serde_json::Map::new();
-                row.insert("t".into(), json!(round3(f.time)));
-                for &ji in &cols {
-                    row.insert(mech.joints[ji].name.clone(), json!(round3(conv(ji, f.joint_values.get(ji).copied().unwrap_or(0.0)))));
-                }
-                table.push(Json::Object(row));
-            }
-            let efforts: Vec<Json> = r
-                .efforts
-                .iter()
-                .zip(&r.study.drivers)
-                .map(|(v, d)| {
-                    let (lo, hi) = v.iter().fold((f64::MAX, f64::MIN), |(l, h), x| (l.min(*x), h.max(*x)));
-                    let mean = if v.is_empty() { 0.0 } else { v.iter().sum::<f64>() / v.len() as f64 };
-                    json!({"joint": mech.joints.get(d.joint).map(|j| j.name.as_str()).unwrap_or("?"), "min": round3(lo), "max": round3(hi), "mean": round3(mean)})
-                })
-                .collect();
-            let out = json!({
-                "mechanism": r.mechanism, "study": r.study.name,
-                "kind": if r.study.kind == pm_core::StudyKind::Dynamic { "dynamic" } else { "kinematic" },
-                "frames": n, "duration_s": r.study.duration, "fps": r.study.fps,
-                "mobility": r.mobility, "solve_ms": round3(r.solve_ms), "max_residual": r.max_residual,
-                "driver_effort": efforts, "notes": r.notes, "table": table,
-            });
+            let out = motion_report(&e, &r, rows, wanted)?;
             Ok(ToolOutput::ok(serde_json::to_string_pretty(&out).unwrap_or_default()))
         }
         "render_drawing" => {
@@ -456,7 +477,25 @@ fn run(engine: &SharedEngine, name: &str, args: &Json) -> Result<ToolOutput, Str
                 "pdf" => ExportFormat::Pdf,
                 "svg" => ExportFormat::Svg,
                 "png" => ExportFormat::Png,
-                o => return Err(format!("unknown format `{o}`; use step, stl, pdf, svg or png")),
+                "gif" => {
+                    let path = Path::new(str_arg(args, "path")?);
+                    let view = parse_view(args.get("view").and_then(Json::as_str).unwrap_or("iso"))?;
+                    let study = args.get("study").and_then(Json::as_str).unwrap_or("");
+                    let w = dim_arg(args, "width", 640, 64, 1280);
+                    let h = dim_arg(args, "height", 480, 64, 1280);
+                    let n = dim_arg(args, "frames", 48, 2, 240) as usize;
+                    let e = lock(engine);
+                    if e.diagnostics().iter().any(|d| d.severity == Severity::Error) {
+                        return Err("Fix source errors before exporting motion".into());
+                    }
+                    let gif = e.motion_gif(study, view, w, h, n).map_err(|x| x.to_string())?;
+                    if let Some(dir) = path.parent() {
+                        std::fs::create_dir_all(dir).map_err(|x| x.to_string())?;
+                    }
+                    std::fs::write(path, gif).map_err(|x| x.to_string())?;
+                    return Ok(ToolOutput::ok(format!("Wrote {}", path.display())));
+                }
+                o => return Err(format!("unknown format `{o}`; use step, stl, pdf, svg, png or gif")),
             };
             let path = str_arg(args, "path")?;
             let drawing = args.get("drawing").and_then(Json::as_str);

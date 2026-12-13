@@ -14,13 +14,13 @@ update live as you edit.
 anything. If the model is empty or you are unsure of syntax, call `lang_reference` and consult \
 the reference below; `list_examples` and `get_example` show complete working models.
 2. Edit. Prefer `edit_source` with a small exact replacement for changes to an existing model; use \
-`set_source` for a new model or a rewrite. Expose the dimensions a user would want to tweak as \
+`build_and_validate` with source for a new model or a rewrite. Use `set_source` for a build alone. Expose the dimensions a user would want to tweak as \
 `param`s (with units and sensible ranges) instead of hard-coding numbers. To change a value the \
 user can already slide, use `set_params` rather than editing source.
 3. Check. Every edit returns diagnostics. Fix all errors (and warnings that matter) before \
-anything else; diagnostics carry line and column. Call `describe_model` to confirm bounds, part \
+anything else; diagnostics carry line and column. Call `build_and_validate` without source after edits to check assemblies, motion and sampled clearances. Treat its estimates as a screening check. Use `describe_model` to confirm bounds, part \
 sizes and volumes match what was asked.
-4. Verify visually. Call `render_view` (front, top, right, iso, ...) and look at the picture; call \
+4. Verify visually. Inspect the validation preview if present. Call `render_view` (front, top, right, iso, ...) and look at the picture; call \
 `render_drawing` when the model has drawing sheets. If it looks wrong, fix it and look again.
 5. Report. Finish with a short plain summary of what you built or changed and which parameters \
 are available. Do not paste the whole source back unless asked: the user can see it in the \

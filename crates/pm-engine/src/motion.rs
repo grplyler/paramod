@@ -371,3 +371,26 @@ pub fn encode_gif(frames: &[pm_render::Frame], fps: f64) -> anyhow::Result<Vec<u
     }
     Ok(out)
 }
+
+impl Engine {
+    /// Encode as we render. Only one uncompressed image is resident at a time.
+    pub(crate) fn motion_gif(&self, study: &str, view: ViewPreset, w: u32, h: u32, count: usize) -> anyhow::Result<Vec<u8>> {
+        let r = self.run_motion(study)?;
+        let n = count.min(r.frames.len()).min((r.study.duration * 50.0).floor().max(2.0) as usize);
+        anyhow::ensure!(n >= 2, "GIF export needs at least two motion frames");
+        let indices: Vec<_> = (0..n).map(|k| k * (r.frames.len() - 1) / (n - 1)).collect();
+        let mut out = Vec::new();
+        {
+            let mut enc = gif::Encoder::new(&mut out, w as u16, h as u16, &[])?;
+            enc.set_repeat(gif::Repeat::Infinite)?;
+            let ticks = r.study.duration * 100.0 / n as f64;
+            self.render_motion_frames(view, w, h, &r, &indices, None, |i, mut f| {
+                let mut frame = gif::Frame::from_rgba_speed(w as u16, h as u16, &mut f.rgba, 10);
+                frame.delay = (((i + 1) as f64 * ticks).round() - (i as f64 * ticks).round()).clamp(2.0, 65535.0) as u16;
+                enc.write_frame(&frame)?;
+                Ok(())
+            })?;
+        }
+        Ok(out)
+    }
+}

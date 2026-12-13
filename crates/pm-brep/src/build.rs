@@ -1,5 +1,6 @@
 //! Shape IR -> truck solids.
 use anyhow::{Result, anyhow, bail};
+mod plates;
 use glam::{DAffine2, DAffine3, DVec2, DVec3};
 use pm_core::{Path2, Profile, Seg2, Shape};
 use std::f64::consts::{PI, TAU};
@@ -32,7 +33,7 @@ impl Body {
 
 pub(crate) fn build_bodies(shape: &Shape) -> Result<Vec<Body>> {
     if shape.needs_sdf() {
-        bail!("shape uses an SDF-only feature (fillet, shell, offset, blend, twist or taper)");
+        bail!("shape uses an SDF-only feature (fillet, shell, offset, blend, thread, twist or taper)");
     }
     let mut ops = 0usize;
     let bodies = shape_bodies(shape, &mut ops)?;
@@ -50,6 +51,14 @@ const MAX_BOOLEANS: usize = 256;
 
 fn shape_bodies(shape: &Shape, ops: &mut usize) -> Result<Vec<Body>> {
     Ok(match shape {
+        Shape::Thread { .. } => bail!("helical thread requires SDF"),
+        Shape::Hole(t) => {
+            let e = t.overrun();
+            let mut wall = t.tool_wall();
+            wall.insert(0, DVec2::new(0.0, -e));
+            wall.push(DVec2::new(0.0, t.height + e));
+            revolve(&Profile::Polygon(wall), TAU, ops)?
+        }
         Shape::Box { half } => {
             check_pos(&[half.x, half.y, half.z], "box size")?;
             let v = builder::vertex(p3(-*half));
@@ -125,18 +134,26 @@ fn shape_bodies(shape: &Shape, ops: &mut usize) -> Result<Vec<Body>> {
             revolve(profile, angle.min(TAU), ops)?
         }
         Shape::Union(cs) => {
+            if let Some(plate) = plates::box_union(cs, ops)? {
+                return Ok(plate);
+            }
             let mut acc = Vec::new();
-            for c in cs {
+            for (i, c) in cs.iter().enumerate() {
                 let b = shape_bodies(c, ops)?;
-                acc = union(acc, b, ops)?;
+                acc = union(acc, b, ops)
+                    .map_err(|e| e.context(crate::FailedOperand { key: format!("union:{c:?}"), operation: "union", index: i + 1 }))?;
             }
             acc
         }
         Shape::Diff(a, cs) => {
+            if let Some(body) = plates::drill(a, cs, ops)? {
+                return Ok(vec![body]);
+            }
             let mut acc = shape_bodies(a, ops)?;
-            for c in cs {
+            for (i, c) in cs.iter().enumerate() {
                 let b = shape_bodies(c, ops)?;
-                acc = diff(acc, b, ops)?;
+                acc = diff(acc, b, ops)
+                    .map_err(|e| e.context(crate::FailedOperand { key: format!("difference:{c:?}"), operation: "difference", index: i + 2 }))?;
             }
             acc
         }
@@ -144,9 +161,11 @@ fn shape_bodies(shape: &Shape, ops: &mut usize) -> Result<Vec<Body>> {
             let mut it = cs.iter();
             let Some(first) = it.next() else { return Ok(Vec::new()) };
             let mut acc = shape_bodies(first, ops)?;
-            for c in it {
+            for (i, c) in it.enumerate() {
                 let b = shape_bodies(c, ops)?;
-                acc = inter(acc, b, ops)?;
+                acc = inter(acc, b, ops).map_err(|e| {
+                    e.context(crate::FailedOperand { key: format!("intersection:{c:?}"), operation: "intersection", index: i + 2 })
+                })?;
             }
             acc
         }

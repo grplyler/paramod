@@ -42,6 +42,7 @@ on cad style parametric modeling.
 - [ ] Multi-page drawings and adding drawing generation cues to the pmod language.
 - [ ] Material Editing
 - [ ] Graphics settings UI
+- [ ] Support using Claude/ChatGPT subscription instead of API key (IMPORTANT!)
 
 ## Shoutouts
 

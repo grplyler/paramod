@@ -20,6 +20,7 @@ pub struct Ev {
     pub fns: HashMap<String, Rc<FnAst>>,
     pub frames: Vec<Vec<HashMap<String, V>>>,
     pub diags: Vec<Diagnostic>,
+    pub locations: crate::Locations,
     steps: u64,
     /// Folder `import` paths are relative to.
     pub dir: Option<PathBuf>,
@@ -51,6 +52,7 @@ impl Ev {
             fns: HashMap::new(),
             frames: vec![vec![]],
             diags: Vec::new(),
+            locations: Default::default(),
             steps: 0,
             dir: None,
             chain: Vec::new(),
@@ -173,6 +175,17 @@ impl Ev {
                 }
                 let a = self.eval(l)?;
                 let b = self.eval(r)?;
+                if let V::Solid(s) = &b {
+                    let kind = match op {
+                        BinOp::Add => "union",
+                        BinOp::Sub => "difference",
+                        BinOp::Inter => "intersection",
+                        _ => "",
+                    };
+                    if !kind.is_empty() {
+                        self.locations.record(kind, &s.shape, r.span);
+                    }
+                }
                 binop(*op, a, b, e.span)
             }
             EK::Call(c) => self.call(c, e.span),
@@ -253,7 +266,7 @@ impl Ev {
         if user.is_none() && self.imports.contains_key(&c.name) {
             return self.call_import(c, span);
         }
-        if user.is_none() && !BUILTINS.contains(&c.name.as_str()) {
+        if user.is_none() && !BUILTINS.contains(&c.name.as_str()) && !crate::hardware::NAMES.contains(&c.name.as_str()) {
             let names: Vec<String> = self.fns.keys().cloned().collect();
             return Err(builtins::unknown_function(&c.name, &names, c.name_span));
         }
@@ -277,7 +290,24 @@ impl Ev {
         let args = Args { pos, named, span: Span { start: c.name_span.start, end: span.end } };
         match user {
             Some(f) => self.call_fn(&f, args),
-            None => builtins::call(&c.name, args),
+            None => {
+                let result = builtins::call(&c.name, args)?;
+                if let V::Solid(s) = &result {
+                    use pm_core::Shape;
+                    let op = match (&s.shape, c.name.as_str()) {
+                        (Shape::Union(xs), "union" | "linear" | "polar" | "grid") => Some(("union", xs)),
+                        (Shape::Diff(_, xs), "diff") => Some(("difference", xs)),
+                        (Shape::Inter(xs), "inter") => Some(("intersection", xs)),
+                        _ => None,
+                    };
+                    if let Some((op, items)) = op {
+                        for shape in items {
+                            self.locations.record(op, shape, c.name_span);
+                        }
+                    }
+                }
+                Ok(result)
+            }
         }
     }
 
@@ -305,10 +335,6 @@ impl Ev {
     }
 
     // ---- top level ----
-
-    pub fn run(mut self, items: Vec<Item>) -> Scene {
-        self.run_items(items)
-    }
 
     pub fn run_items(&mut self, items: Vec<Item>) -> Scene {
         let mut scene = Scene::default();
@@ -356,6 +382,7 @@ impl Ev {
                         self.diags.push(Diagnostic::warning(format!("duplicate assembly name \"{}\"", name.0), name.1));
                     }
                     crate::asm::emit(&name.0, &nodes, &mut scene.parts, &mut scene.densities);
+                    self.locations.parts.resize(scene.parts.len(), expr.span);
                 }
                 Item::Part { name, expr } => {
                     let r = self.eval(&expr);
@@ -366,6 +393,7 @@ impl Ev {
                                 self.diags.push(Diagnostic::warning(format!("duplicate part name \"{}\"", name.0), name.1));
                             }
                             scene.densities.push(s.density.unwrap_or_else(|| crate::motion::default_density(s.material.unwrap_or_default())));
+                            self.locations.parts.push(expr.span);
                             scene.parts.push(Part {
                                 path: vec![],
                                 def: name.0.clone(),

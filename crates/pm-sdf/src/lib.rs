@@ -18,6 +18,18 @@ pub fn distance(shape: &Shape, p: DVec3) -> f64 {
     sdf::Node::compile(shape).eval(p)
 }
 
+/// Compile once when querying many points of the same solid.
+pub struct DistanceField(sdf::Node);
+
+impl DistanceField {
+    pub fn new(shape: &Shape) -> Self {
+        Self(sdf::Node::compile(shape))
+    }
+    pub fn at(&self, p: DVec3) -> f64 {
+        self.0.eval(p)
+    }
+}
+
 /// Conservative bounds of the solid: (min, max). `None` for an empty solid.
 pub fn bounds(shape: &Shape) -> Option<(DVec3, DVec3)> {
     bounds::shape(shape).filter(|(lo, hi)| lo.is_finite() && hi.is_finite() && lo.cmple(*hi).all())

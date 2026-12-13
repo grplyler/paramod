@@ -5,6 +5,7 @@ use pm_core::{Diagnostic, Param, PartMesh, Scene, Value};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+mod clearance;
 mod export;
 mod mesher;
 mod motion;
@@ -87,6 +88,7 @@ pub struct TreeNode {
 
 pub struct Engine {
     source: String,
+    locations: pm_lang::Locations,
     path: Option<PathBuf>,
     scene: Scene,
     /// The scene `meshes`/`breps` were built from (differs from `scene` while the source has errors).
@@ -111,7 +113,20 @@ impl Default for Engine {
 
 impl Engine {
     pub fn new() -> Self {
-        Self { source: String::new(), path: None, scene: Scene::default(), built_scene: Scene::default(), meshes: vec![], insts: vec![], cache: Default::default(), revision: 0, default_sheet: pm_core::SheetSize::default(), on_change: None, motion_cache: Default::default() }
+        Self {
+            source: String::new(),
+            locations: Default::default(),
+            path: None,
+            scene: Scene::default(),
+            built_scene: Scene::default(),
+            meshes: vec![],
+            insts: vec![],
+            cache: Default::default(),
+            revision: 0,
+            default_sheet: pm_core::SheetSize::default(),
+            on_change: None,
+            motion_cache: Default::default(),
+        }
     }
     pub fn shared(self) -> SharedEngine {
         Arc::new(Mutex::new(self))
@@ -139,7 +154,7 @@ impl Engine {
     pub fn set_source(&mut self, source: impl Into<String>) {
         self.source = source.into();
         let dir = self.path.as_deref().and_then(Path::parent).filter(|d| !d.as_os_str().is_empty());
-        self.scene = pm_lang::eval_at(&self.source, dir);
+        (self.scene, self.locations) = pm_lang::eval_with_locations(&self.source, dir);
         self.rebuild();
     }
     /// Mesh `self.scene` (reusing cached definitions), bump `revision`, fire `on_change`.
@@ -147,14 +162,16 @@ impl Engine {
         let has_errors = self.scene.diagnostics.iter().any(|d| d.severity == pm_core::Severity::Error);
         // With errors, keep the last good meshes so the viewport never goes blank.
         if !(has_errors && self.meshes.iter().any(|m| !m.mesh.is_empty())) {
-            let built = mesher::build_all(&self.scene.parts, &mut self.cache);
+            let built = mesher::build_all(&self.scene.parts, &mut self.cache, &self.insts, &mut self.meshes);
             for b in &built {
                 if let Some(w) = &b.warning {
-                    self.scene.diagnostics.push(Diagnostic::warning(w.clone(), pm_core::Span::default()));
+                    let span = self.locations.location(b.pm.part, b.inst.def.operand.as_deref());
+                    let mut warning = Diagnostic::warning(w.clone(), span);
+                    pm_lang::fill_positions(&self.source, std::slice::from_mut(&mut warning));
+                    self.scene.diagnostics.push(warning);
                 }
             }
-            self.meshes = built.iter().map(|b| b.pm.clone()).collect();
-            self.insts = built.into_iter().map(|b| b.inst).collect();
+            (self.meshes, self.insts) = built.into_iter().map(|b| (b.pm, b.inst)).unzip();
             self.built_scene = self.scene.clone();
         }
         self.revision += 1;

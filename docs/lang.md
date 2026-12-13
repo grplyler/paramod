@@ -59,6 +59,40 @@ a failed `let` stay silent in later errors.
 | `extrude(profile, h, twist = 0, scale = 1, sym = false)` | Profile swept up Z (a placed sketch: along its plane normal). Negative `h` goes the other way; `sym = true` centres the solid on the profile's plane |
 | `revolve(profile, angle = 360)` | Profile's x is radius, y is height; swept around Z (a placed sketch: around its v axis) |
 
+## Mechanical parts and cutters
+
+Dimensions follow the model unit. Each call returns a solid along +Z. Subtract
+a `hole` from the stock, placing the origin on its lower face. The seat opens
+on the upper face at `z = h`. The tool extends 1% of `h` beyond both faces.
+
+```
+let stock = rect(60, 30, r = 3) |> extrude(5)
+let flush = hole(d = 5, h = 5, countersink = 10, angle = 90)
+let flat = hole(d = 5, h = 5, counterbore = 9, depth = 2)
+part "plate" = stock - (flush |> move(15,15,0)) - (flat |> move(45,15,0))
+```
+
+| Call | Geometry |
+| --- | --- |
+| `hole(d, h)` | Straight through cutter of diameter d for thickness h |
+| `hole(d, h, countersink = D, angle = 90)` | Taper to diameter D at the face, included angle in degrees |
+| `hole(d, h, counterbore = D, depth = t)` | Flat-bottom seat of diameter D and depth t |
+| `washer(d, h, outer)`, `bearing(d, h, outer)` | Washer or plain sleeve bearing with bore d and outside diameter outer |
+| `bolt(d, h, head_d, head_h, pitch = ...)` | Round head above a shank of length h. Omit pitch for a smooth nominal shank |
+| `nut(d, h, across)` | Hex nut with smooth bore d and width across flats |
+| `thread(d, h, pitch, depth = 0.6 * pitch, left = false)` | Single-start helical V thread with major diameter d and radial depth. Subtract a matching tool for an internal thread |
+
+Seat diameter must exceed d and seat depth must be less than h. Separate holes
+within a box or extruded rectangle (including rounded corners) use a direct
+B-rep construction. Cut in local XY before rotating the finished plate.
+Other cuts use general booleans. The kernel can also sweep the combined outline
+of two axis-aligned boxes with a shared extent on one axis.
+
+Thread detail uses the SDF mesher and gives faceted STEP. Use nominal smooth
+parts for exact STEP. These are dimension-driven models, with no implied thread
+standard or fit. Explicit imports of the same name take precedence. See the
+`hardware` and `door_hinge` examples.
+
 ## Profiles (2D)
 
 `rect(w, h, center = false, r = 0)` (corner at the origin unless `center`; `r` is clamped to half the

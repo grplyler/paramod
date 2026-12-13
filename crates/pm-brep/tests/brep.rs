@@ -198,14 +198,13 @@ fn l_bracket() {
     );
     let expect = 100.0 * 40.0 * 5.0 + 5.0 * 40.0 * 45.0 - 2.0 * PI * 9.0 * 5.0 - PI * 16.0 * 5.0;
 
-    // Known truck-shapeops limit: unions with coplanar faces fail. Must be a quick, clean error
-    // (the engine then falls back to the SDF mesher).
+    // Coplanar stock with a common extrusion axis uses the exact outline path.
     let base = mv(DVec3::new(0.0, 0.0, 2.5), bx(100.0, 40.0, 5.0));
     let up = mv(DVec3::new(-47.5, 0.0, 25.0), bx(5.0, 40.0, 50.0));
     let stacked = Shape::Diff(Box::new(Shape::Union(vec![base, up])), vec![hole(20.0, 10.0), hole(20.0, -10.0), side.clone()]);
-    let t = std::time::Instant::now();
-    assert!(build(&stacked).is_err());
-    assert!(t.elapsed().as_secs() < 5);
+    let mesh = tessellate(&build(&stacked).unwrap(), 0.05);
+    assert!(closed(&mesh));
+    assert!((volume(&mesh) - expect).abs() / expect < 0.01);
 
     // The same bracket as one extruded L profile builds exactly.
     let l = Profile::Polygon(vec![

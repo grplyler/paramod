@@ -955,6 +955,31 @@ async fn script(d: &mut Drv) {
             format!("left={t1} right={t2} drawer={t3} after restore ok"),
         );
     }
+    if std::env::var("PM_SELFTEST_ONLY").as_deref() == Ok("drafting") {
+        d.click_p("tb-drawing").await;
+        let ready = d.until(20_000, |w, _| w.drawing_ready()).await;
+        d.check("drawing workspace opened", ready, "");
+        if !ready { return; }
+        d.sleep(300).await;
+        let (center, edge, place, ratio) = d.read(|w, _| w.drawing_targets());
+        d.click_p("dw-line").await;
+        d.click(edge).await;
+        d.click(place).await;
+        let placed = d.until(5_000, |w, _| w.drawing_ready() && !w.sheets.items[0].drawing.views[0].dimensions.is_empty()).await;
+        d.check("placed a line dimension", placed, "");
+        d.click_p("dw-move").await;
+        d.drag(center, (center.0+20.,center.1-15.), 5, MouseButton::Left, NONE).await;
+        let moved = d.until(5_000, |w, _| w.drawing_ready() && w.drawing_targets().0 != center).await;
+        d.check("dragged view", moved, "");
+        d.click_p("dw-smaller").await;
+        let scaled = d.until(5_000, |w, _| w.drawing_ready() && w.drawing_targets().3 < ratio).await;
+        d.check("scaled view", scaled, "");
+        d.shot("drawing-workspace").await;
+        d.click_p("dw-undo").await;
+        let undone = d.until(5_000, |w, _| w.drawing_ready() && w.drawing_targets().3 == ratio).await;
+        d.check("undo scale", undone, "");
+        return;
+    }
     if d.want("drawings") {
         // ---- drawings tab ----
         d.click_p("drawer-tab-2").await;

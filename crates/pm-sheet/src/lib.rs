@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, HashSet};
 mod bom;
 mod canvas;
 mod dim;
+pub mod manual;
 mod fmt;
 mod font;
 mod out;
@@ -43,6 +44,7 @@ pub struct BomRow {
 
 /// A laid-out, annotated sheet (opaque; render it with `to_svg` / `to_pdf`).
 pub struct Sheet {
+    pub drawing: manual::Drawing,
     pub width_mm: f64,
     pub height_mm: f64,
     /// Paper millimetres per layout unit. The sheet is laid out on a canvas of
@@ -573,6 +575,10 @@ fn wrap(s: &str, width: f64, size: f64) -> Vec<String> {
 }
 
 pub fn layout(spec: &DrawingSpec, views: &[ViewGeom], meta: &SheetMeta) -> Sheet {
+    layout_edited(spec, views, meta, &manual::Edits::default())
+}
+
+pub fn layout_edited(spec: &DrawingSpec, views: &[ViewGeom], meta: &SheetMeta, edits: &manual::Edits) -> Sheet {
     let (pw, ph) = spec.sheet.mm();
     let k = type_scale_for((pw, ph));
     let (w, h) = (pw / k, ph / k);
@@ -654,17 +660,30 @@ pub fn layout(spec: &DrawingSpec, views: &[ViewGeom], meta: &SheetMeta) -> Sheet
         lint.push(format!("views do not fit the sheet at scale {}", fmt::scale_text(r, arch_imp)));
         (r, ratios_for(r, r), assign_slots(&vs))
     });
-    let vps: Vec<VP> = (0..vs.len()).map(|k| make_vp(vs[k], slots[k], ratios[k], umm, pads[k])).collect();
+    let mut vps: Vec<VP> = (0..vs.len()).map(|k| make_vp(vs[k], slots[k], ratios[k], umm, pads[k])).collect();
 
     // ---- place the grid: spare room goes between the views, the rest is even margins
     let pl = place(&vps, &area);
-    let (_cols, _rows) = grid_dims(&vps);
+    // Override after packing so editing one view never reflows the others.
+    let mut drawing = manual::Drawing { size: glam::dvec2(w,h), views: vec![] };
+    for (i,g) in views.iter().enumerate().filter(|(_,g)| valid(g)) {
+        let j = drawing.views.len();
+        let (x,y) = centre_of(&vps, &pl, &vps[j]);
+        drawing.views.push(manual::View::new(i,g,glam::dvec2(x,y),vps[j].ratio,umm,edits));
+    }
+    for (v,view) in vps.iter_mut().zip(&drawing.views) {
+        v.ratio = view.ratio;
+        v.sf = view.factor;
+        v.w = view.size.x;
+        v.h = view.size.y;
+        if view.hide_auto { v.dims = false; v.cap_off = 2.; }
+    }
     let _ = (aw, ah);
 
     let ctx = DimCtx { arch };
     let mut hatch_items: Vec<(P, P)> = vec![];
-    for v in &vps {
-        let (cx, cy) = centre_of(&vps, &pl, v);
+    for (v,view) in vps.iter().zip(&drawing.views) {
+        let (cx,cy) = view.center.into();
         let g = v.g;
         let mid = (g.min + g.max) / 2.0;
         let map = |p: glam::DVec2| -> P { [cx + (p.x - mid.x) * v.sf, cy + (p.y - mid.y) * v.sf] };
@@ -837,6 +856,7 @@ pub fn layout(spec: &DrawingSpec, views: &[ViewGeom], meta: &SheetMeta) -> Sheet
             draw_marker(&mut cv, m, (xl, xr, yb, yt), (cx, cy), mid, v.sf);
         }
 
+        view.annotate(&mut cv, meta, spec.style, &mut lint);
         // caption
         let cap_y = yb - v.cap_off - 4.0;
         cv.text(cx, cap_y, &caption(g, spec.style), 3.8, true, Align::C);
@@ -880,9 +900,9 @@ pub fn layout(spec: &DrawingSpec, views: &[ViewGeom], meta: &SheetMeta) -> Sheet
     // ---- parts list and item balloons on the pictorial view when they fit
     if let Some(t) = &table {
         t.draw(&mut cv, right, area.y0);
-        let iso = vps.iter().find(|v| v.g.spec.kind == ViewKind::Iso);
-        if let Some(v) = iso {
-            let (cx, cy) = centre_of(&vps, &pl, v);
+        let iso = vps.iter().zip(&drawing.views).find(|(v,_)| v.g.spec.kind == ViewKind::Iso);
+        if let Some((v,view)) = iso {
+            let (cx,cy) = view.center.into();
             let g = v.g;
             let mid = (g.min + g.max) / 2.0;
             let map = |p: glam::DVec2| -> P { [cx + (p.x - mid.x) * v.sf, cy + (p.y - mid.y) * v.sf] };
@@ -948,7 +968,7 @@ pub fn layout(spec: &DrawingSpec, views: &[ViewGeom], meta: &SheetMeta) -> Sheet
     let style_tag = if arch { "ARCHITECTURAL" } else { "MECHANICAL" };
     cv.text_raw(bx1 - 2.0, by0 + 1.5, &format!("{style_tag}  |  paramod"), 1.8, false, Align::R);
 
-    Sheet { width_mm: pw, height_mm: ph, type_scale: k, lint, items: cv.items, title: format!("{sheet_no}. {title}") }
+    Sheet { drawing, width_mm: pw, height_mm: ph, type_scale: k, lint, items: cv.items, title: format!("{sheet_no}. {title}") }
 }
 
 pub fn to_svg(sheet: &Sheet) -> String {
@@ -973,6 +993,6 @@ mod tests;
 #[cfg(test)]
 impl Sheet {
     fn as_ref_for_test(&self) -> Sheet {
-        Sheet { width_mm: self.width_mm, height_mm: self.height_mm, type_scale: self.type_scale, lint: self.lint.clone(), items: self.items.clone(), title: self.title.clone() }
+        Sheet { drawing: self.drawing.clone(), width_mm: self.width_mm, height_mm: self.height_mm, type_scale: self.type_scale, lint: self.lint.clone(), items: self.items.clone(), title: self.title.clone() }
     }
 }

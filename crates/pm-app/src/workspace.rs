@@ -27,6 +27,7 @@ use std::sync::Arc;
 
 pub mod selftest;
 mod motion;
+mod drawing;
 mod tools;
 use std::time::{Duration, Instant};
 
@@ -125,6 +126,9 @@ enum Drag {
 
 /// One rasterised drawing sheet shown in the Drawings tab.
 struct SheetPreview {
+    name: String,
+    page: usize,
+    drawing: Arc<pm_sheet::manual::Drawing>,
     label: String,
     image: Arc<RenderImage>,
     aspect: f32,
@@ -187,6 +191,7 @@ pub struct Workspace {
     export_open: bool,
     examples_open: bool,
     sheets: Sheets,
+    drafting: drawing::State,
     /// Drawings tab: size each sheet to the drawer height instead of its width.
     sheet_fit_height: bool,
     selected_part: Option<usize>,
@@ -306,6 +311,7 @@ impl Workspace {
             export_open: false,
             examples_open: false,
             sheets: Sheets::default(),
+            drafting: Default::default(),
             sheet_fit_height: false,
             selected_part: None,
             mcp_url,
@@ -390,6 +396,9 @@ impl Workspace {
         // of whatever was open before.
         let new_doc =
             std::mem::take(&mut self.refit) || s.revision < self.snap.revision;
+        if self.snap.revision != s.revision {
+            self.drafting.clear();
+        }
         self.snap = s;
         if new_doc {
             // refusals (a param that is still used, ...) belong to the document they came from
@@ -398,6 +407,8 @@ impl Workspace {
             self.tools.collapsed.clear();
             self.tools.isolated = None;
             self.motion_reset(cx);
+            self.drafting = Default::default();
+            self.sheets.rev = None;
         }
         if meshes_changed {
             self.push_meshes(cx);
@@ -580,14 +591,15 @@ impl Workspace {
         let engine = self.engine.clone();
         let names = self.snap.drawings.clone();
         let task = cx.background_executor().spawn(async move {
-            let mut out: Vec<(String, Arc<RenderImage>, f32)> = vec![];
-            for n in &names {
-                let svgs = doc::lock(&engine)
-                    .svg_sheets(Some(n))
+            let mut out = vec![];
+            for n in names.iter().enumerate().filter_map(|(i,n)| (!names[..i].contains(n)).then_some(n)) {
+                let pages = doc::lock(&engine)
+                    .sheets(Some(n))
                     .map_err(|e| format!("{e:#}"))?;
-                let count = svgs.len();
-                for (i, svg) in svgs.iter().enumerate() {
-                    let png = pm_engine::rasterize(svg, 1500).map_err(|e| format!("{e:#}"))?;
+                let count = pages.len();
+                for (i, sheet) in pages.into_iter().enumerate() {
+                    let svg = pm_sheet::to_svg(&sheet);
+                    let png = pm_engine::rasterize(&svg, 2000).map_err(|e| format!("{e:#}"))?;
                     let mut buf =
                         image::load_from_memory_with_format(&png, image::ImageFormat::Png)
                             .map_err(|e| format!("decode sheet png: {e}"))?
@@ -602,7 +614,7 @@ impl Workspace {
                     } else {
                         n.clone()
                     };
-                    out.push((label, Arc::new(img), aspect));
+                    out.push(SheetPreview { label, name: n.clone(), page: i, drawing: Arc::new(sheet.drawing), image: Arc::new(img), aspect });
                 }
             }
             Ok::<_, String>(out)
@@ -615,16 +627,7 @@ impl Workspace {
                 match res {
                     Ok(v) => {
                         w.sheets.error = None;
-                        let old = std::mem::replace(
-                            &mut w.sheets.items,
-                            v.into_iter()
-                                .map(|(label, image, aspect)| SheetPreview {
-                                    label,
-                                    image,
-                                    aspect,
-                                })
-                                .collect(),
-                        );
+                        let old = std::mem::replace(&mut w.sheets.items, v);
                         w.sheets.retired.extend(old.into_iter().map(|s| s.image));
                     }
                     Err(e) => {
@@ -704,7 +707,8 @@ impl Workspace {
         cx.notify();
     }
 
-    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_mouse_up(&mut self, ev: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.finish_drawing_drag(ev, cx);
         if self.drag.take().is_some() {
             cx.notify();
         }
@@ -777,6 +781,10 @@ impl Workspace {
                     .child(
                         ghost_button("tb-open", "Open")
                             .on_click(cx.listener(|w, _, win, cx| w.open_file(&OpenFile, win, cx))),
+                    )
+                    .child(
+                        ghost_button("tb-drawing", if self.drafting.open { "Model" } else { "Drawing" })
+                            .on_click(cx.listener(Self::toggle_drawing)),
                     )
                     .child(
                         ghost_button("tb-save", "Save")
@@ -1404,6 +1412,7 @@ impl Workspace {
                         cx.notify();
                     })),
                 )
+                .child(primary_button("dr-edit", "Edit drawing").on_click(cx.listener(Self::toggle_drawing)))
                 .child(
                     div()
                         .text_size(px(11.))
@@ -1650,30 +1659,8 @@ impl Workspace {
     }
 }
 
-impl Render for Workspace {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        for im in self.sheets.retired.drain(..) {
-            let _ = window.drop_image(im);
-        }
-        let title = format!(
-            "{}{} — paramod",
-            self.file_name(),
-            if self.is_dirty() { " •" } else { "" }
-        );
-        if title != self.title {
-            window.set_window_title(&title);
-            self.title = title;
-        }
-        let drag_cursor = match &self.drag {
-            Some(Drag::Left { .. } | Drag::Right { .. }) => Some(CursorStyle::ResizeLeftRight),
-            Some(Drag::Drawer { .. }) => Some(CursorStyle::ResizeUpDown),
-            _ => None,
-        };
-
-        if std::mem::take(&mut self.tools.focus_sketch) && self.tools.sketch.is_some() {
-            window.focus(&self.sketch_ed.focus_handle(cx), cx);
-        }
-        let toolbar = self.render_toolbar(cx);
+impl Workspace {
+    fn model_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         let mut middle = div().flex().flex_row().flex_1().min_h_0();
         if self.left_open {
             middle = middle
@@ -1750,6 +1737,39 @@ impl Render for Workspace {
                         .child(self.chat.clone()),
                 );
         }
+        middle
+    }
+}
+
+impl Render for Workspace {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        for im in self.sheets.retired.drain(..) {
+            let _ = window.drop_image(im);
+        }
+        let title = format!(
+            "{}{} — paramod",
+            self.file_name(),
+            if self.is_dirty() { " •" } else { "" }
+        );
+        if title != self.title {
+            window.set_window_title(&title);
+            self.title = title;
+        }
+        let drag_cursor = match &self.drag {
+            Some(Drag::Left { .. } | Drag::Right { .. }) => Some(CursorStyle::ResizeLeftRight),
+            Some(Drag::Drawer { .. }) => Some(CursorStyle::ResizeUpDown),
+            _ => None,
+        };
+
+        if std::mem::take(&mut self.tools.focus_sketch) && self.tools.sketch.is_some() {
+            window.focus(&self.sketch_ed.focus_handle(cx), cx);
+        }
+        let toolbar = self.render_toolbar(cx);
+        let middle = if self.drafting.open {
+            div().flex_1().min_h_0().child(self.drawing_workspace(cx))
+        } else {
+            self.model_workspace(window, cx)
+        };
         let status = self.render_status(cx);
         let dialog = self.render_dialog(cx);
 
@@ -1758,6 +1778,12 @@ impl Render for Workspace {
             .relative()
             .key_context("Workspace")
             .track_focus(&self.focus)
+            .on_key_down(cx.listener(|w, ev: &gpui::KeyDownEvent, _, cx| {
+                if w.drafting.open && ev.keystroke.key == "escape" {
+                    w.drafting.clear();
+                    cx.notify();
+                }
+            }))
             .on_action(cx.listener(Self::new_file))
             .on_action(cx.listener(Self::open_file))
             .on_action(cx.listener(Self::save_file))

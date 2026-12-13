@@ -34,6 +34,7 @@ fn lev(a: &str, b: &str) -> usize {
 pub fn unknown_function(name: &str, user_fns: &[String], span: Span) -> Fail {
     let best = BUILTINS
         .iter()
+        .chain(crate::hardware::NAMES)
         .map(|s| s.to_string())
         .chain(user_fns.iter().cloned())
         .map(|s| (lev(name, &s), s))
@@ -447,6 +448,7 @@ pub fn call(name: &str, args: Args) -> R<V> {
             Ok(V::Num(x.clamp(lo, hi)))
         }
 
+        name if crate::hardware::NAMES.contains(&name) => crate::hardware::call(name, args).map(solid),
         // ---- solids ----
         "box" => {
             let mut b = args.bind(&["x", "y", "z", "center"], &[])?;

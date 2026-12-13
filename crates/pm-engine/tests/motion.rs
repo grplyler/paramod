@@ -119,3 +119,20 @@ fn agent_tools() {
     let o = tools::call(&shared, "render_view", &json!({"section": {"axis": "q", "offset": 0}}));
     assert!(o.is_error);
 }
+
+#[test]
+fn validation_preview_and_mcp_gif_export() {
+    let shared = engine().shared();
+    let preview = tools::call(&shared, "build_and_validate", &json!({"width": 160, "height": 160}));
+    assert!(preview.image_png.as_deref().is_some_and(is_png), "{}", preview.text);
+    let path = out("motion-tool.gif");
+    let result = tools::call(&shared, "export", &json!({"format":"gif","path":path,"study":"run","frames":4,"width":160,"height":120}));
+    assert!(!result.is_error, "{}", result.text);
+    let mut decoder = gif::DecodeOptions::new().read_info(std::fs::File::open(path).unwrap()).unwrap();
+    assert_eq!((decoder.width(), decoder.height()), (160, 120));
+    let mut delays = vec![];
+    while let Some(f) = decoder.read_next_frame().unwrap() {
+        delays.push(f.delay);
+    }
+    assert_eq!(delays, [25; 4]);
+}

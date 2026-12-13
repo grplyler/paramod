@@ -7,6 +7,7 @@ mod ast;
 mod builtins;
 mod doc;
 mod eval;
+mod hardware;
 mod lexer;
 mod motion;
 mod parser;
@@ -21,31 +22,58 @@ pub fn eval(source: &str) -> Scene {
     eval_at(source, None)
 }
 
-fn eval_checked(source: &str, dir: Option<&std::path::Path>) -> Scene {
+/// Source locations live outside the geometry and mesh cache. Re-resolve them
+/// after every edit, including whitespace changes and cached geometry failures.
+#[derive(Default)]
+pub struct Locations {
+    operands: std::collections::HashMap<String, Option<Span>>,
+    parts: Vec<Span>,
+}
+
+impl Locations {
+    pub fn location(&self, part: usize, operand: Option<&str>) -> Span {
+        operand.and_then(|k| self.operands.get(k).copied().flatten()).or_else(|| self.parts.get(part).copied()).unwrap_or_default()
+    }
+    fn record(&mut self, op: &str, shape: &pm_core::Shape, span: Span) {
+        // Ambiguous identical operands fall back to the enclosing part.
+        self.operands
+            .entry(format!("{op}:{shape:?}"))
+            .and_modify(|s| {
+                if *s != Some(span) {
+                    *s = None;
+                }
+            })
+            .or_insert(Some(span));
+    }
+}
+
+pub fn eval_with_locations(source: &str, dir: Option<&std::path::Path>) -> (Scene, Locations) {
     let src = source.to_string();
     let dir = dir.map(std::path::Path::to_path_buf);
     let r = std::panic::catch_unwind(move || eval_inner(&src, dir));
-    let mut scene = r.unwrap_or_else(|_| Scene {
-        diagnostics: vec![Diagnostic::error("internal error in the Pmod evaluator", Span::default())],
-        ..Scene::default()
+    let (mut scene, locations) = r.unwrap_or_else(|_| {
+        (
+            Scene { diagnostics: vec![Diagnostic::error("internal error in the Pmod evaluator", Span::default())], ..Scene::default() },
+            Locations::default(),
+        )
     });
     fill_positions(source, &mut scene.diagnostics);
-    scene
+    (scene, locations)
 }
 
-fn eval_inner(source: &str, dir: Option<std::path::PathBuf>) -> Scene {
+fn eval_inner(source: &str, dir: Option<std::path::PathBuf>) -> (Scene, Locations) {
     let mut diags = Vec::new();
     let items = parser::parse(source, &mut diags);
     let mut ev = eval::Ev::new();
     ev.dir = dir;
-    let mut scene = ev.run(items);
+    let mut scene = ev.run_items(items);
     diags.append(&mut scene.diagnostics);
     diags.sort_by_key(|d| d.span.start);
     scene.diagnostics = diags;
-    scene
+    (scene, ev.locations)
 }
 
-fn fill_positions(src: &str, diags: &mut [Diagnostic]) {
+pub fn fill_positions(src: &str, diags: &mut [Diagnostic]) {
     for d in diags {
         let upto = d.span.start.min(src.len());
         let upto = (0..=upto).rev().find(|i| src.is_char_boundary(*i)).unwrap_or(0);
@@ -110,7 +138,7 @@ pub fn set_param(source: &str, name: &str, value: &Value) -> Result<String, Stri
 
 /// Evaluate with a base directory for `import "file.pmod"` (relative paths resolve against it).
 pub fn eval_at(source: &str, dir: Option<&std::path::Path>) -> Scene {
-    eval_checked(source, dir)
+    eval_with_locations(source, dir).0
 }
 
 /// Every `let name = sketch { }` in the source as an editable doc, solved with the current params.

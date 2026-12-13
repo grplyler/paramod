@@ -4034,6 +4034,7 @@ dependencies = [
  "pm-lang",
  "pm-mcp",
  "pm-render",
+ "pm-sheet",
  "serde_json",
  "smallvec",
  "unicode-segmentation",
@@ -4173,6 +4174,8 @@ dependencies = [
  "glam 0.34.3",
  "pm-core",
  "pm-engine",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -15,6 +15,7 @@ pub struct Def {
     pub brep: Option<Brep>,
     /// Why the exact build was not used or the mesh is empty (raw reason, no part name).
     pub note: Option<String>,
+    pub operand: Option<String>,
 }
 
 /// One part of the scene: its shared definition and where it sits.
@@ -77,6 +78,7 @@ fn sane(m: &Mesh) -> bool {
 
 fn build_def(shape: &Shape) -> Def {
     let mut note = None;
+    let mut operand = None;
     let mut result: Option<(Mesh, Backend, Option<Brep>)> = None;
     if !shape.needs_sdf() {
         let tol = pm_sdf::bounds(shape).map(|(lo, hi)| ((hi - lo).length() / 2000.0).max(1e-6)).unwrap_or(0.01);
@@ -89,7 +91,10 @@ fn build_def(shape: &Shape) -> Def {
                     note = Some("B-rep tessellation was empty; used the SDF mesher".to_string());
                 }
             }
-            Err(e) => note = Some(format!("exact B-rep build failed ({e}); used the SDF mesher, STEP will be faceted")),
+            Err(e) => {
+                operand = e.downcast_ref::<pm_brep::FailedOperand>().map(|o| o.key.clone());
+                note = Some(format!("exact B-rep build failed ({e:#}); used the SDF mesher, STEP will be faceted"));
+            }
         }
     }
     let (mesh, backend, brep) = result.unwrap_or_else(|| {
@@ -102,7 +107,7 @@ fn build_def(shape: &Shape) -> Def {
     if shape.needs_sdf() && !mesh.is_empty() {
         note = None;
     }
-    Def { mesh, backend, brep, note }
+    Def { mesh, backend, brep, note, operand }
 }
 
 /// The mesh moved by `xf` (normals by the inverse transpose, winding flipped under a mirror).
@@ -142,7 +147,7 @@ fn warn_text(part: &Part, def: &Def) -> Option<String> {
 }
 
 /// Mesh every part: each distinct definition once (in parallel, never panicking), then place it.
-pub fn build_all(parts: &[Part], cache: &mut Cache) -> Vec<Built> {
+pub fn build_all(parts: &[Part], cache: &mut Cache, previous: &[Inst], meshes: &mut [PartMesh]) -> Vec<Built> {
     cache.generation += 1;
     let gen_now = cache.generation;
     let peeled: Vec<(DAffine3, &Shape, String)> = parts
@@ -172,7 +177,13 @@ pub fn build_all(parts: &[Part], cache: &mut Cache) -> Vec<Built> {
             .into_iter()
             .map(|(k, h)| {
                 let r = h.map_err(|e| e.to_string()).and_then(|h| h.join().map_err(|e| panic_msg(&*e)));
-                let def = r.unwrap_or_else(|e| Def { mesh: Mesh::default(), backend: Backend::Sdf, brep: None, note: Some(format!("failed to build: {e}")) });
+                let def = r.unwrap_or_else(|e| Def {
+                    mesh: Mesh::default(),
+                    backend: Backend::Sdf,
+                    brep: None,
+                    operand: None,
+                    note: Some(format!("failed to build: {e}")),
+                });
                 (k, def)
             })
             .collect()
@@ -192,7 +203,11 @@ pub fn build_all(parts: &[Part], cache: &mut Cache) -> Vec<Built> {
             // one warning per definition, on its first instance
             let warning = if seen.insert(Arc::as_ptr(&def)) { warn_text(p, &def) } else { None };
             let inst = Inst { def: def.clone(), xf };
-            let pm = PartMesh { part: i, name: p.name.clone(), mesh: place(&def.mesh, &xf), backend: def.backend, color: p.color, material: p.material };
+            let mesh = match (previous.get(i), meshes.get_mut(i)) {
+                (Some(old), Some(pm)) if Arc::ptr_eq(&def, &old.def) && old.xf == xf => std::mem::take(&mut pm.mesh),
+                _ => place(&def.mesh, &xf),
+            };
+            let pm = PartMesh { part: i, name: p.name.clone(), mesh, backend: def.backend, color: p.color, material: p.material };
             Built { pm, inst, warning }
         })
         .collect();
