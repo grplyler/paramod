@@ -113,7 +113,10 @@ let tail = comp("crank flange", union([xcyl_at(main_d, 3 * sp + 39, x1 + 5, 0, 0
   |> color("#5f6670") |> material("metal"))
 let flywheel = comp("flywheel", union([xcyl_at(280, x1 + 17, x1 + 31, 0, 0), xcyl_at(290, x1 + 18, x1 + 24, 0, 0)])
   |> color("#3a3f46") |> material("metal"))
-let crankshaft = asm("crank", [snout, [for k in 0..4: throw_at(k)], [for k in 0..3: journal |> move(k * sp, 0, 0)], tail, flywheel])
+// Crank pulley (turns with the crank): two grooved sheaves on a hub, 1.5 mm in front of the timing cover (x = -98).
+let pulley = comp("crank pulley", union([xcyl_at(150, -127, -120, 0, 0), xcyl_at(120, -120.2, -111.8, 0, 0),
+  xcyl_at(150, -112, -105, 0, 0), xcyl_at(60, -105.2, -99.5, 0, 0)]) |> color("#3a3f46") |> material("metal"))
+let crankshaft = asm("crank", [snout, pulley, [for k in 0..4: throw_at(k)], [for k in 0..3: journal |> move(k * sp, 0, 0)], tail, flywheel])
 
 // ---------------------------------------------------------------- camshaft (half speed, opposite turn)
 let lobe = comp("cam lobe", (cyl(r = 20, h = 12) + (cyl(r = 12, h = 12.4) |> move(14, 0, -0.2))) |> rot(0, 90, 0)
@@ -140,11 +143,49 @@ let piston = comp("piston", (piston_shell + wrist_pin) |> color("#d5d9de") |> ma
 let valve = comp("valve", union([cyl(d = vd, h = 4.5), cyl(d = 8, h = head_h + 20) |> move(0, 0, 3),
                                  cyl(d = 24, h = 5) |> move(0, 0, head_h + 19)]) |> color("#c8a46a") |> material("metal"))
 
+// ---------------------------------------------------------------- exterior (ground, one definition each)
+// Valve cover: a shell on the head top; the valve spring retainers (up to deck + 82) turn inside it.
+let cover_h = 40
+let valve_cover = comp("valve cover", (box(4 * sp - 6, wb - 6, cover_h) |> move(-sp / 2 + 3, -wb / 2 + 3, deck + head_h))
+  - (box(4 * sp - 14, wb - 14, cover_h - 3.5) |> move(-sp / 2 + 7, -wb / 2 + 7, deck + head_h - 0.5))
+  + (cyl(d = 34, h = 14) |> move(sp / 2, 0, deck + head_h + cover_h - 1))
+  |> color("#8f1d21") |> material("metal"))
+// Exhaust manifold for a bank standing upright, on its outer (-Y) face: four ports into a log, and a
+// down pipe; the right bank uses the same definition turned end for end.
+let ex_y = -(wb / 2 + 34)
+let exhaust = comp("exhaust manifold", union([
+  xcyl_at(44, -sp / 2 + 12, 3.5 * sp - 12, ex_y, deck + head_h / 2),
+  [for k in 0..4: box(36, 33.7, 28) |> move(k * sp - 18, ex_y, deck + 13.5)],
+  cyl(d = 38, h = 100) |> move(3 * sp + 20, ex_y, deck + head_h / 2 - 100)])
+  |> color("#6b5a4b") |> material("metal"))
+// Intake manifold: a wedge filling the valley between the heads, 1.5 mm off the bank faces and above
+// the cam lobes; the plenum and throttle body sit on it as a second part.
+fn vw(z) = (z * sin(half) - wb / 2) / cos(half) - 1.5     // half width of the valley at height z
+let in_lo = zc + 36
+let in_hi = wb / 2 * sin(half) + (deck + head_h) * cos(half) - 4
+let intake = comp("intake manifold", polygon([[-vw(in_lo), in_lo], [vw(in_lo), in_lo], [vw(in_hi), in_hi], [-vw(in_hi), in_hi]])
+  |> extrude(len - 24) |> rot(90, 0, 90) |> move(x0 + 12, 0, 0) |> color("#b9bcc0") |> material("metal"))
+let plenum = comp("plenum", (box(len - 90, 120, 34) |> move(x0 + 45, -60, in_hi)) + (cyl(d = 70, h = 34) |> move(x0 + 95, 0, in_hi + 33))
+  |> color("#b9bcc0") |> material("metal"))
+// Timing cover over the crank and cam gears, open to the block's front face, with holes for the
+// crank snout and the cam nose.
+let tc_x = -98
+let tc_y = 2 * r1 + 12
+let tc_z = zc + 2 * r1 + 12
+let timing_cover = comp("timing cover", (box(x0 - tc_x, 2 * tc_y, tc_z + 54) |> move(tc_x, -tc_y, -54))
+  - (box(x0 - tc_x - 4 + 1, 2 * tc_y - 8, tc_z + 46) |> move(tc_x + 4, -tc_y + 4, -50))
+  - xcyl_at(46, tc_x - 1, tc_x + 5, 0, 0) - xcyl_at(40, tc_x - 1, tc_x + 5, 0, zc)
+  |> color("#4d535b") |> material("metal"))
 // ---------------------------------------------------------------- assembly
 assembly "v8" = [
   block, pan,
   head |> rot(half, 0, 0) |> move(-off, 0, 0),
   head |> rot(-half, 0, 0) |> move(off, 0, 0),
+  valve_cover |> rot(half, 0, 0) |> move(-off, 0, 0),
+  valve_cover |> rot(-half, 0, 0) |> move(off, 0, 0),
+  exhaust |> rot(half, 0, 0) |> move(-off, 0, 0),
+  exhaust |> rot(0, 0, 180) |> move(3 * sp, 0, 0) |> rot(-half, 0, 0) |> move(off, 0, 0),
+  intake, plenum, timing_cover,
   crankshaft,
   camshaft,
   [for i in 0..8: rod |> rot(rod_tilt(i), 0, 0) |> move(pin(i))],
