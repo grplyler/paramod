@@ -8,3 +8,4 @@ license.workspace = true
 pm-core.workspace = true
 glam.workspace = true
 thiserror.workspace = true
+rapier3d = { version = "0.36", features = ["enhanced-determinism"] }
